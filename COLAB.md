@@ -21,6 +21,38 @@ the scripts here are this repo's own implementation of it.
 
 ---
 
+## What machine to provide
+
+The default profile is `quality`: the unpruned 33B DiT, an int8 text encoder, an
+fp16 VAE and 50 undistilled steps. Weights load in turn, so what the card has to
+hold is the **biggest single stage (~40 GB)**, not the 67 GB download.
+
+| GPU | Verdict |
+|---|---|
+| **80–96 GB** — H100 80G, A100 80G, RTX PRO 6000 | Everything stays resident, `--highvram`. What to aim for. |
+| **48 GB** — A6000, L40S | Fits with ComfyUI's normal load-and-evict. Fine. |
+| 40 GB — A100 40G | Borderline at 768p × 15 s; expect some offload. |
+| under 40 GB | `quality` will thrash host RAM. Use `--profile balanced` (42 GB) or `fast` (37 GB). |
+
+The script measures this and warns before it starts.
+
+Also on the machine:
+
+- **Linux.** The script shells out to `nvidia-smi` and fetches `cloudflared-linux-amd64`.
+- **PyTorch built for CUDA 13.0.** Comfy-Org's own note: prefer `int8_convrot`
+  "if you are able to use pytorch with cu130". Without it you fall back to
+  `fp8_scaled`, which is worse.
+- **64 GB+ host RAM** — offload staging, and the download itself.
+- **100 GB+ free disk** for `quality` (67 GB of weights plus ComfyUI).
+- Outbound HTTPS, for Hugging Face and the cloudflared tunnel.
+
+Nothing else: no ComfyUI, no Python packages, no model files. The script installs
+all of it. On a non-Colab box, point it at the right root:
+
+```bash
+H3_COLAB_ROOT=/workspace python h3_colab_setup.py
+```
+
 ## 0. Rehearse first (optional, almost free)
 
 Before spending compute units on 42 GB, you can prove the whole chain — tunnel,

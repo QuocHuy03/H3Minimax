@@ -62,6 +62,7 @@ PROFILES = {
         "lora": "loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
         "video_vae": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
         "steps": 4,
+        "encoder": "nvfp4",
         "note": "6-bit DiT + 4-step LoRA: the quickest that still looks like H3",
     },
     "balanced": {
@@ -69,6 +70,7 @@ PROFILES = {
         "lora": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
         "video_vae": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
         "steps": 8,
+        "encoder": "nvfp4",
         "note": "int8 pruned DiT + 8-step LoRA",
     },
     "quality": {
@@ -78,7 +80,10 @@ PROFILES = {
         "lora": None,  # no turbo: the undistilled 50-step path
         "video_vae": "vae/minimax_h3_video_vae_fp16.safetensors",
         "steps": 50,
-        "note": "unpruned 33B DiT, fp16 VAE, no turbo -- slowest and best",
+        # int8, not the 4-bit nvfp4: the text encoder is what the model reads the
+        # prompt with, so its precision shows up as how well the shot matches.
+        "encoder": "int8",
+        "note": "unpruned 33B DiT, int8 encoder, fp16 VAE, no turbo -- best output",
     },
 }
 # Needed by every profile.
@@ -92,8 +97,10 @@ TEXT_ENCODERS = {
     # 15.7 GB. The repo's own README says this one "does not require Blackwell
     # GPU to use", so it is the default everywhere -- 11.4 GB lighter than int8.
     "nvfp4": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-    # 27.1 GB. Fall back to it if nvfp4 misbehaves on your card.
+    # 27.1 GB. What the quality profile uses: 8-bit holds the prompt better.
     "int8": "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    # 51.5 GB. Unquantized. Only worth it if VRAM is genuinely free.
+    "bf16": "text_encoders/qwen3vl_32b_minimax_h3_bf16.safetensors",
 }
 
 
@@ -247,10 +254,10 @@ def file_sizes(paths: "list[str]") -> "dict[str, float]":
     return {p: by_path[p] for p in paths if p in by_path}
 
 
-def profile_files(profile: str, encoder: str, ref2v: bool) -> "list[str]":
+def profile_files(profile: str, encoder: "str | None", ref2v: bool) -> "list[str]":
     """Repo paths this profile needs, in download order."""
     conf = PROFILES[profile]
-    paths = [conf["dit"], TEXT_ENCODERS[encoder], conf["video_vae"], *COMMON_FILES]
+    paths = [conf["dit"], TEXT_ENCODERS[encoder or conf["encoder"]], conf["video_vae"], *COMMON_FILES]
     if conf["lora"]:
         paths.append(conf["lora"])
     if ref2v:
@@ -470,18 +477,19 @@ def _spawn(cmd: "list[str]", log_name: str, env: "dict | None" = None) -> subpro
 SPEED_FLAGS = ["--fast", "fp16_accumulation"]
 
 
-def vram_flags(vram_mb: int, weights_gb: float) -> "list[str]":
+def vram_flags(vram_mb: int, peak_gb: float) -> "list[str]":
     """Pick ComfyUI's memory mode from how much of the job fits on the card.
 
-    Keeping weights resident is the single biggest speed difference on a card
-    that is big enough; forcing offload on one that is not is what keeps it
-    running at all. ComfyUI guesses well on its own, but it does not know what
-    we are about to make it load.
+    Compared against the *peak resident* stage, not the download: the text
+    encoder runs and is freed before the DiT loads, so the two never share the
+    card. Keeping that stage resident is the single biggest speed difference on
+    a card big enough for it; forcing offload on one that is not is what keeps
+    it running at all.
     """
     vram_gb = vram_mb / 1024
-    if vram_gb >= weights_gb + 16:
+    if vram_gb >= peak_gb + 16:
         return ["--highvram"]
-    if vram_gb >= weights_gb * 0.6:
+    if vram_gb >= peak_gb * 0.6:
         return []  # ComfyUI's normal mode: load and evict as it goes
     return ["--lowvram"]
 
@@ -623,8 +631,8 @@ def main() -> None:
     ap.add_argument("--no-auth", action="store_true",
                     help="tunnel straight to ComfyUI with NO token. Anyone with the URL gets your GPU.")
     ap.add_argument("--no-tunnel", action="store_true", help="skip cloudflared (VM-local use only)")
-    ap.add_argument("--encoder", choices=["nvfp4", "int8"], default="nvfp4",
-                    help="nvfp4 is 15.7 GB and runs on any GPU; int8 is the 27.1 GB fallback")
+    ap.add_argument("--encoder", choices=list(TEXT_ENCODERS), default=None,
+                    help="override the profile's text encoder: nvfp4 15.7 GB, int8 27.1 GB, bf16 51.5 GB")
     ap.add_argument("--skip-models", action="store_true", help="install ComfyUI and serve, download nothing")
     ap.add_argument("--dry-run", action="store_true",
                     help="rehearse on a CPU runtime: no GPU, no weights, but a real ComfyUI "
@@ -668,14 +676,25 @@ def main() -> None:
     if not args.skip_models:
         download_models(paths)
 
+    # Weights load in turn, so the floor is the biggest single stage, not the
+    # download. Below that the card thrashes host RAM on every step.
+    encoder_gb = sizes.get(TEXT_ENCODERS[args.encoder or conf["encoder"]], 0)
+    peak_gb = max(encoder_gb, weights_gb - encoder_gb)
+
     flags = args.comfy_arg
     if not cpu_only:
-        flags = vram_flags(gpu["vram_mb"], weights_gb) + SPEED_FLAGS + flags
+        vram_gb = gpu["vram_mb"] / 1024
+        say(f"peak resident weights ~{peak_gb:.0f} GB against {vram_gb:.0f} GB of VRAM")
+        if vram_gb < peak_gb:
+            say(f"WARNING: '{args.profile}' does not fit. It will run by offloading to host "
+                f"RAM, which is slow. A card with {peak_gb + 8:.0f} GB+ keeps it resident, "
+                "or use --profile balanced / fast.")
+        flags = vram_flags(gpu["vram_mb"], peak_gb) + SPEED_FLAGS + flags
     if flags:
         say(f"ComfyUI flags: {' '.join(flags)}")
     comfy_pid = start_comfy(args.port, cpu=cpu_only, extra=flags)
     write_state(comfy_pid=comfy_pid, comfy_port=args.port, gpu=gpu["name"],
-                profile=args.profile, encoder=args.encoder, steps=conf["steps"],
+                profile=args.profile, encoder=args.encoder or conf["encoder"], steps=conf["steps"],
                 lora=Path(conf["lora"]).name if conf["lora"] else "")
 
     if args.no_auth:

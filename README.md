@@ -3,9 +3,11 @@
 A self-hosted UI for the open-weight **MiniMax-H3 (Hailuo 3.0)** model — text→video
 and image→video, with native stereo audio.
 
-The model runs on a **Colab GPU you rent by the hour**, with the 42 GB int8 build and
-the 8-step turbo LoRA. Your machine only runs the UI, so a laptop is enough and you
-skip the 130 GB bf16 download entirely.
+The model runs on **a GPU you rent by the hour** (Colab, RunPod, anywhere Linux).
+Your machine only runs the UI, so a laptop is enough. Three profiles trade size for
+output quality -- the default is the unpruned 33B DiT at 50 steps, 67 GB of int8
+weights that need ~40 GB of VRAM; `balanced` and `fast` go down to 42 and 37 GB.
+See **[COLAB.md](COLAB.md)** for what machine to provide.
 
 - **Backend**: FastAPI, single-worker job queue, drives ComfyUI over HTTP, serves the mp4.
 - **Frontend**: React + Vite + TypeScript. T2V / I2V tabs, live job status, preview + download.
