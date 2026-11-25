@@ -59,8 +59,10 @@ export default function App() {
 
   const [prompt, setPrompt] = useState("");
   const [seconds, setSeconds] = useState(5);
-  // 8 = the turbo 8-step LoRA the Colab/ComfyUI build ships with.
+  // Seeded from the installed workflow once /api/config answers. Hardcoding it
+  // meant the slider read 8 while the default profile sampled 30.
   const [steps, setSteps] = useState(8);
+  const [stepsTouched, setStepsTouched] = useState(false);
   const [aspect, setAspect] = useState<keyof typeof RESOLUTIONS>("16:9");
   // H3's native canvas is a 768 short edge, and the turbo LoRA is tuned for it.
   const [quality, setQuality] = useState<"native" | "fast">("native");
@@ -76,7 +78,13 @@ export default function App() {
   const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
-    getConfig().then(setCfg).catch(() => setError("Cannot reach the backend on :8000."));
+    getConfig()
+      .then((c) => {
+        setCfg(c);
+        // Don't clobber a number the user has already moved.
+        if (typeof c.steps === "number" && !stepsTouched) setSteps(c.steps);
+      })
+      .catch(() => setError("Cannot reach the backend on :8000."));
     refreshJobs();
   }, []);
 
@@ -254,7 +262,10 @@ export default function App() {
                     max={60}
                     step={1}
                     value={[steps]}
-                    onValueChange={(v) => setSteps(v[0])}
+                    onValueChange={(v) => {
+                      setStepsTouched(true);
+                      setSteps(v[0]);
+                    }}
                   />
                 </div>
                 <div className="space-y-2">
@@ -273,6 +284,32 @@ export default function App() {
                 <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{error}</span>
+                </div>
+              )}
+
+              {/* The graph names weights this ComfyUI does not have. Saying so
+                  here costs one glance; finding out at render time costs a
+                  written prompt and the wait. */}
+              {cfg?.missing_files && cfg.missing_files.length > 0 && (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="space-y-1">
+                    <p className="font-medium">
+                      The installed workflow asks for {cfg.missing_files.length} file
+                      {cfg.missing_files.length > 1 ? "s" : ""} this ComfyUI does not have.
+                    </p>
+                    <ul className="space-y-0.5 font-mono text-xs">
+                      {cfg.missing_files.map((m) => (
+                        <li key={`${m.node}.${m.field}`}>
+                          {m.class_type}: {m.wanted}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-xs">
+                      Rebuild for the profile that is installed:{" "}
+                      <code>python -m app.tpl2api --profile &lt;name&gt;</code>
+                    </p>
+                  </div>
                 </div>
               )}
 

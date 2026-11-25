@@ -79,6 +79,44 @@ IMAGE_INPUTS = {"first_frame": "first", "last_frame": "last"}
 # the turbo LoRA is the whole reason this build fits in a couple of minutes.
 TURBO_OVERRIDES = {"turbo_mode": True}
 
+# The weights each profile installs, by the basename ComfyUI sees in its models
+# folders. This mirrors PROFILES in colab/h3_colab_setup.py, which cannot import
+# from here -- it ships as one file you paste into a notebook. check_profiles()
+# in tests compares the two so they cannot drift apart silently.
+#
+# Without this the graph and the installed weights disagree: the template bakes
+# in whatever Comfy-Org shipped it with, and ComfyUI answers /prompt with
+# value_not_in_list for every loader whose file was never downloaded.
+PROFILES = {
+    "fast": {
+        "dit": "minimax_h3_fl2va_pruned_w6a8.safetensors",
+        "encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+        "lora": "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+        "steps": 4,
+    },
+    "balanced": {
+        "dit": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+        "lora": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "steps": 8,
+    },
+    "quality": {
+        "dit": "minimax_h3_fl2va_int8_convrot.safetensors",
+        "encoder": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+        "lora": None,
+        # 30, not 50. Comfy's own H3 docs default to 20 and suggest ~25 when
+        # motion matters; the only report of gains past that puts them in fine
+        # repeating detail up to ~50. 30 takes the documented range plus margin
+        # instead of paying 2.5x the sampling time for an unmeasured 50.
+        "steps": 30,
+    },
+}
+DEFAULT_PROFILE = "quality"
+
+
 # Nodes whose output is a constant we can compute here, so the graph that reaches
 # ComfyUI has plain numbers where the editor had helper wiring.
 PRIMITIVES = {"PrimitiveInt", "PrimitiveFloat", "PrimitiveString", "PrimitiveBoolean"}
@@ -625,23 +663,64 @@ def add_last_frame_loader(graph: Dict[str, Any], object_info: Dict[str, Any]) ->
     return False
 
 
-def apply_overrides(graph: Dict[str, Any], steps: Optional[int], lora: Optional[str]) -> List[str]:
-    """Make the graph's own defaults match the weights that were installed.
+def _bypass(graph: Dict[str, Any], nid: str, passthrough: str) -> None:
+    """Delete a node, reconnecting anything that read its output slot 0.
 
-    ``steps`` and the LoRA have to agree: an 8-step LoRA sampled at 4 steps looks
-    half-finished, and 4-step weights at 8 steps just burns time. The UI patches
-    steps per job, but ``lora_name`` is never patched, so the graph has to carry
-    the right one from the start.
+    ``passthrough`` names the input carrying the value the node forwarded, so
+    consumers end up wired to whatever fed it.
+    """
+    upstream = graph[nid]["inputs"].get(passthrough)
+    del graph[nid]
+    for node in graph.values():
+        for field, value in list(node.get("inputs", {}).items()):
+            if isinstance(value, list) and len(value) == 2 and value[0] == nid:
+                if upstream is None:
+                    del node["inputs"][field]
+                else:
+                    node["inputs"][field] = upstream
+
+
+def apply_profile(graph: Dict[str, Any], conf: Dict[str, Any]) -> List[str]:
+    """Point every loader at the weights this profile actually installs.
+
+    The template arrives wired to whatever Comfy-Org shipped it with -- for the
+    H3 templates that is the pruned DiT, the 4-bit text encoder, the int8 VAE
+    and a turbo LoRA. Leave those in and a 'quality' install answers /prompt
+    with value_not_in_list four times over, because none of those files were
+    downloaded. The steps and the LoRA have to move together too: an 8-step
+    LoRA sampled at 4 steps looks half-finished, and the unpruned model at 4
+    steps is worse than the pruned one at 8.
     """
     notes: List[str] = []
-    if steps is not None:
-        for nid in _find_by_class(graph, "BasicScheduler"):
-            graph[nid]["inputs"]["steps"] = steps
-            notes.append(f"steps -> {steps}")
-    if lora is not None:
-        for nid in _find_by_class(graph, "LoraLoaderModelOnly"):
-            graph[nid]["inputs"]["lora_name"] = lora
-            notes.append(f"lora_name -> {lora}")
+
+    for nid in _find_by_class(graph, "UNETLoader"):
+        graph[nid]["inputs"]["unet_name"] = conf["dit"]
+        notes.append(f"unet_name -> {conf['dit']}")
+    for nid in _find_by_class(graph, "CLIPLoader"):
+        graph[nid]["inputs"]["clip_name"] = conf["encoder"]
+        notes.append(f"clip_name -> {conf['encoder']}")
+
+    # Two VAELoaders: video and audio. Only the video one varies by profile,
+    # and the audio VAE is fp32 in every build, so match on the name we were
+    # handed rather than on node order, which the template is free to change.
+    for nid in _find_by_class(graph, "VAELoader"):
+        if "audio" in str(graph[nid]["inputs"].get("vae_name", "")):
+            continue
+        graph[nid]["inputs"]["vae_name"] = conf["video_vae"]
+        notes.append(f"vae_name -> {conf['video_vae']}")
+
+    for nid in _find_by_class(graph, "BasicScheduler"):
+        graph[nid]["inputs"]["steps"] = conf["steps"]
+        notes.append(f"steps -> {conf['steps']}")
+
+    for nid in _find_by_class(graph, "LoraLoaderModelOnly"):
+        if conf["lora"] is None:
+            _bypass(graph, nid, "model")
+            notes.append("dropped the turbo LoRA")
+        else:
+            graph[nid]["inputs"]["lora_name"] = conf["lora"]
+            notes.append(f"lora_name -> {conf['lora']}")
+
     return notes
 
 
@@ -764,10 +843,20 @@ def convert(
     mode: str,
     object_info: Dict[str, Any],
     refresh: bool = False,
-    turbo: bool = True,
+    profile: str = DEFAULT_PROFILE,
     steps: Optional[int] = None,
     lora: Optional[str] = None,
 ) -> Tuple[Path, Path]:
+    conf = dict(PROFILES[profile])
+    # Explicit flags win, so you can test a LoRA or a step count without
+    # inventing a profile for it.
+    if steps is not None:
+        conf["steps"] = steps
+    if lora is not None:
+        conf["lora"] = lora
+    # The turbo switch inside the template gates the LoRA branch; a profile with
+    # no LoRA needs it off so the graph routes straight from the UNETLoader.
+    turbo = conf["lora"] is not None
     template = load_template(mode, refresh=refresh)
     flattener = _Flattener(template, object_info, overrides=TURBO_OVERRIDES if turbo else {})
     graph = flattener.run(template)
@@ -782,7 +871,7 @@ def convert(
     if dropped:
         print(f"  pruned {len(dropped)} editor-only node(s)")
     graph = renumber(graph)
-    for note in apply_overrides(graph, steps, lora):
+    for note in apply_profile(graph, conf):
         print(f"  {note}")
     validate(graph, object_info)
 
@@ -799,8 +888,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("modes", nargs="*", default=["t2v", "i2v"], choices=list(TEMPLATES) or None,
                     help="which modes to build (default: t2v i2v)")
     ap.add_argument("--refresh", action="store_true", help="re-download the cached templates")
-    ap.add_argument("--no-turbo", action="store_true",
-                    help="keep the template's slow path instead of the 8-step turbo LoRA")
+    ap.add_argument("--profile", default=DEFAULT_PROFILE, choices=list(PROFILES),
+                    help=f"which installed weight set to wire up (default: {DEFAULT_PROFILE})")
     ap.add_argument("--steps", type=int, default=None,
                     help="step count to bake in; match it to the LoRA (4-step LoRA -> 4)")
     ap.add_argument("--lora", default=None, metavar="FILE",
@@ -808,6 +897,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
 
     print(f"ComfyUI: {config.COMFY_URL}")
+    print(f"profile: {args.profile}")
     try:
         object_info = fetch_object_info()
     except ConvertError as exc:
@@ -819,7 +909,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"\n[{mode}] {TEMPLATES[mode]}")
         try:
             wf_path, map_path = convert(
-                mode, object_info, refresh=args.refresh, turbo=not args.no_turbo,
+                mode, object_info, refresh=args.refresh, profile=args.profile,
                 steps=args.steps, lora=args.lora,
             )
         except ConvertError as exc:

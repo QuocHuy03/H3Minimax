@@ -5,9 +5,14 @@ and image→video, with native stereo audio.
 
 The model runs on **a GPU you rent by the hour** (Colab, RunPod, anywhere Linux).
 Your machine only runs the UI, so a laptop is enough. Three profiles trade size for
-output quality -- the default is the unpruned 33B DiT at 50 steps, 67 GB of int8
+output quality -- the default is the unpruned 33B DiT at 30 steps, 67 GB of int8
 weights that need ~40 GB of VRAM; `balanced` and `fast` go down to 42 and 37 GB.
 See **[COLAB.md](COLAB.md)** for what machine to provide.
+
+On Artificial Analysis's blind-vote leaderboard H3 is the top open-weight model
+(1164 Elo, text-to-video) and sits within the confidence interval of the best
+closed models. Every open alternative checked -- Wan 2.2, HunyuanVideo 1.5,
+LTX-2.5, Kandinsky 6 -- is either silent, shorter, or lower-ranked.
 
 - **Backend**: FastAPI, single-worker job queue, drives ComfyUI over HTTP, serves the mp4.
 - **Frontend**: React + Vite + TypeScript. T2V / I2V tabs, live job status, preview + download.
@@ -61,11 +66,27 @@ to override any of it by hand.
 - Short edge 768 (native: 1344×768 / 768×1344) or 544 (fast). Multiples of 32.
 - **Crop your input image to the output aspect ratio** — the H3 node stretches it.
 - **No** negative prompt and **no** guidance scale: the checkpoint is guidance-distilled.
-- 8 steps with the turbo LoRA; `res_multistep` sampler.
+- 30 steps on the base model, `res_multistep` + `simple`. Comfy's H3 docs default
+  to 20 and suggest ~25 when motion matters; detail keeps improving to about 50.
+  The turbo 8-step LoRA costs little (identity 2.90 -> 2.82 in the one measured
+  study) and is worth it for drafts; the 4-step one visibly loses realism.
+- Shift (12 video / 3 audio) is built into the model -- don't add a sampling node.
+  Avoid the `normal` scheduler, which applies shift twice, and `res_multistep`
+  with `beta`, which renders speckle.
+- **Don't enable Sage Attention for finals.** It is the most-recommended H3
+  speedup and also the cause of grayscale output at high resolution and int32
+  overflow that silently corrupts long sequences -- H3's token counts reach that
+  range at 768p x 362 frames.
 - Video + stereo audio (32 kHz) are generated jointly in one pass.
-- Dialogue goes in the prompt as `<d>[Vietnamese] line</d>`. See COLAB.md for the
-  prompting rules that actually matter.
-- 2K output needs the separate H3-Regenerate-2K step (not included here).
+- Dialogue goes in the prompt as `<d>[Language] line</d>`, with the voice described
+  *outside* the tag next to a `(S1)` speaker id. **Vietnamese is not one of H3's 11
+  stably-supported languages** -- for Vietnamese speech, generate silent video and
+  dub it (see COLAB.md). See COLAB.md for the prompting rules that actually matter.
+- 2K: MiniMax's own H3-Regenerate-2K is still API-only, but NVIDIA released
+  **Open-H3-Regenerate-2K-IC** with open weights -- a refiner LoRA that takes the
+  768p draft to 2560x1440 in 3 Euler steps, keeping the draft in context so faces,
+  lip sync and sign text follow it. Audio is copied through untouched. Not wired
+  into this repo yet.
 
 ## API
 

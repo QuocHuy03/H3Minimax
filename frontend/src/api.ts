@@ -9,10 +9,25 @@ export interface ServerConfig {
   // comfy backend
   comfy_url?: string;
   comfy_online?: boolean;
+  /** Step count baked into the installed workflow, so the slider shows the
+   *  number that will actually be sampled rather than a hardcoded guess. */
+  steps?: number | null;
+  /** Loaders in the installed graph naming a file this ComfyUI does not have.
+   *  Non-empty means the workflow and the GPU's weights disagree. */
+  missing_files?: MissingFile[];
+  missing_files_error?: string;
   // diffusers backend
   model_id?: string;
   device_mode?: string;
   device?: string;
+}
+
+export interface MissingFile {
+  node: string;
+  class_type: string;
+  field: string;
+  wanted: string;
+  available: string;
 }
 
 export type JobStatus = "queued" | "running" | "done" | "error";

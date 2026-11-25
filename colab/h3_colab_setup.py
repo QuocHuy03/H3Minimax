@@ -63,6 +63,7 @@ PROFILES = {
         "video_vae": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
         "steps": 4,
         "encoder": "nvfp4",
+        "fast_flags": True,
         "note": "6-bit DiT + 4-step LoRA: the quickest that still looks like H3",
     },
     "balanced": {
@@ -71,18 +72,30 @@ PROFILES = {
         "video_vae": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
         "steps": 8,
         "encoder": "nvfp4",
+        "fast_flags": True,
         "note": "int8 pruned DiT + 8-step LoRA",
     },
     "quality": {
         # The full 33B DiT, and the VAE left in fp16 -- it is the last step before
         # pixels, so quantizing it shows up directly in the output.
         "dit": "diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors",
-        "lora": None,  # no turbo: the undistilled 50-step path
+        "lora": None,  # no turbo LoRA: sample the base model directly
         "video_vae": "vae/minimax_h3_video_vae_fp16.safetensors",
-        "steps": 50,
+        # 30, not 50. Comfy's own H3 docs default to 20 and suggest ~25 when
+        # motion matters; the only report of anything beyond that puts the gain
+        # in fine repeating detail up to ~50, measured on one seed. 30 covers
+        # the documented range with margin instead of paying 2.5x the sampling
+        # time for a number nobody has benchmarked.
+        "steps": 30,
         # int8, not the 4-bit nvfp4: the text encoder is what the model reads the
         # prompt with, so its precision shows up as how well the shot matches.
         "encoder": "int8",
+        # fp16_accumulation is NOT on here. It is widely assumed free, but no
+        # one has measured it on a video DiT, ComfyUI documents --fast as
+        # experimental and possibly quality-reducing, and Sparse VideoGen2
+        # measured Wan2.1 at only 27-28 dB PSNR between attention backends --
+        # video DiTs are precision-sensitive. The fast profiles keep it.
+        "fast_flags": False,
         "note": "unpruned 33B DiT, int8 encoder, fp16 VAE, no turbo -- best output",
     },
 }
@@ -473,8 +486,15 @@ def _spawn(cmd: "list[str]", log_name: str, env: "dict | None" = None) -> subpro
 # ComfyUI >= 0.36 ships a fused VAE encoder kernel (lossless -- same values, fewer
 # passes over memory) and a custom convolution that honours fp16 accumulation.
 # Comfy measured a 1344x768 / 129-frame VAE round trip at 24.3 s -> 12.7 s on a
-# 5090 with this flag. Free speed that costs nothing in quality, so it is always on.
+# 5090 with this flag. The fused VAE kernel itself is lossless; fp16 accumulation
+# is the part nobody has measured on a video model, so profiles opt in via
+# "fast_flags" and the quality profile declines.
 SPEED_FLAGS = ["--fast", "fp16_accumulation"]
+
+# Sage Attention is deliberately absent. It is the most-recommended H3 speedup
+# and it is also behind grayscale-video reports at 1088x1920 (KJNodes #759) and
+# int32 overflow that silently corrupts long sequences (SageAttention #386/#388)
+# -- H3's token counts at 768p x 362 frames are in that range.
 
 
 def vram_flags(vram_mb: int, peak_gb: float) -> "list[str]":
@@ -689,7 +709,9 @@ def main() -> None:
             say(f"WARNING: '{args.profile}' does not fit. It will run by offloading to host "
                 f"RAM, which is slow. A card with {peak_gb + 8:.0f} GB+ keeps it resident, "
                 "or use --profile balanced / fast.")
-        flags = vram_flags(gpu["vram_mb"], peak_gb) + SPEED_FLAGS + flags
+        flags = vram_flags(gpu["vram_mb"], peak_gb) + flags
+        if conf.get("fast_flags"):
+            flags = SPEED_FLAGS + flags
     if flags:
         say(f"ComfyUI flags: {' '.join(flags)}")
     comfy_pid = start_comfy(args.port, cpu=cpu_only, extra=flags)

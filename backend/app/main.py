@@ -42,6 +42,15 @@ def get_config():
     if config.BACKEND == "comfy":
         info["comfy_url"] = config.COMFY_URL
         info["comfy_online"] = comfy.ping()
+        # Which weights the installed graph asks for, and whether that ComfyUI
+        # has them. A graph built for one profile against a GPU holding another
+        # otherwise fails only at render time, after the user has waited.
+        info["steps"] = comfy.installed_steps("t2v")
+        if info["comfy_online"]:
+            try:
+                info["missing_files"] = comfy.missing_files("t2v")
+            except Exception as exc:  # noqa: BLE001 - surfaced, not swallowed
+                info["missing_files_error"] = str(exc)
     else:
         info["model_id"] = config.MODEL_ID
         info["device_mode"] = config.DEVICE_MODE

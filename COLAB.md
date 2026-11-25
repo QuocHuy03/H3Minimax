@@ -24,7 +24,7 @@ the scripts here are this repo's own implementation of it.
 ## What machine to provide
 
 The default profile is `quality`: the unpruned 33B DiT, an int8 text encoder, an
-fp16 VAE and 50 undistilled steps. Weights load in turn, so what the card has to
+fp16 VAE and 30 undistilled steps. Weights load in turn, so what the card has to
 hold is the **biggest single stage (~40 GB)**, not the 67 GB download.
 
 | GPU | Verdict |
@@ -35,6 +35,29 @@ hold is the **biggest single stage (~40 GB)**, not the 67 GB download.
 | under 40 GB | `quality` will thrash host RAM. Use `--profile balanced` (42 GB) or `fast` (37 GB). |
 
 The script measures this and warns before it starts.
+
+### What to actually rent
+
+**RunPod Community, RTX PRO 6000 (96 GB), ~$1.69/hr**, with a **network volume**
+so the 67 GB downloads once instead of every session ($0.07/GB-month, so ~$10.50
+for 150 GB; it survives teardown, and RunPod charges no egress). Start from an
+official PyTorch template on a CUDA 13.0 base and set the pod's allowed-CUDA
+filter to 13.0+, then confirm with `python -c "import torch; print(torch.version.cuda)"`.
+
+Two things to know about that card. It is Blackwell (sm_120), and Blackwell has
+open ComfyUI reports of illegal-address crashes on video models and black output
+under Sage Attention -- so test a short clip before a long session, and leave
+Sage off (the script already does). If you hit any of that, **H100 PCIe community
+(~$1.99/hr)** is the boring, well-tested answer; **A100 80G (~$1.19/hr)** is
+cheaper and slower.
+
+Rough cost: a 15 s clip at 1344x768 and 30 steps lands around **$0.60-1.10**,
+extrapolated from a measured H200 run at lower resolution -- nobody has published
+a 15 s / high-res / full-model benchmark, so treat it as an estimate, not a quote.
+
+One more consideration, not legal advice: the H3 community license excludes the
+US, EU, UK and South Korea, and a rented GPU sits in a datacenter somewhere.
+Prefer a region outside those four if the card is in stock there.
 
 Also on the machine:
 
@@ -224,17 +247,79 @@ setup script prints the `tpl2api` line that matches the profile it installed.
 
 Audio is generated jointly with the video, so the prompt describes both.
 
-- **Dialogue** goes in a `<d>` tag with the language: `<d>[Vietnamese] Tôi về rồi.</d>`
-- **Give beats, with timings**: `1–3.5s: she looks straight ahead and says exactly
-  once: <d>[Vietnamese] Tôi về rồi.</d>`
+### Vietnamese dialogue: don't let H3 speak it
+
+H3's model card names **11 stably-supported languages** — Arabic, Chinese,
+English, French, German, Italian, Japanese, Korean, Portuguese, Russian,
+Spanish. **Vietnamese is not among them.** The only published non-English audit
+(Mandarin, vendor-run) found ~83% accuracy with *tone flattening* on high-motion
+shots as a named failure mode — and Vietnamese has six tones, so that is the
+failure that matters most. Nobody has published a Vietnamese test either way.
+
+So for Vietnamese speech, don't ask H3 for it. Write the video silent and dub:
+
+1. **TTS** — [VieNeu-TTS v3 Turbo](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo)
+   (Apache-2.0, 48 kHz, 23 preset northern/central/southern voices, zero-shot
+   cloning from a 3–8 s sample). The only confirmed native-Vietnamese model with
+   open weights. Re-roll bad takes; it is cheap, unlike a re-render.
+2. **Video** — prompt the shot with no `<d>` tag at all, and add *"lips closed,
+   nobody speaks"* so H3 doesn't invent mouth movement.
+3. **Lip-sync** — drive the mouth from the TTS track with
+   [InfiniteTalk](https://github.com/MeiGen-AI/InfiniteTalk) (Apache-2.0,
+   video-to-video dubbing, works through ComfyUI-WanVideoWrapper), or
+   LatentSync 1.6 for a face-only fix.
+4. **Mux** — the TTS track is the source of truth for timing. Snap the clip to
+   `17n+5` frames at 24 fps nearest the audio length, then
+   `ffmpeg -i v.mp4 -i line.wav -c:v copy -c:a aac -ar 48000 -shortest out.mp4`.
+
+Before committing to that pipeline, it is worth one 8-second test: give H3 a
+Vietnamese line and have a native speaker listen. If it passes, native audio is
+far simpler. The prediction is that it won't, but nobody has checked.
+
+### The documented format
+
+The model was trained against a **structured three-field prompt**, which is also
+what MiniMax's own Context IR prompt-expander emits:
+
+```
+integrated_multimodal_description: [Shot 1] Live-action, cinematic. Medium
+  close-up of a woman in her 30s (S1) … she says <d>[English] I get off at the
+  next station.</d> Then silent, lips closed. The camera pushes in with small
+  amplitude at slow speed. One continuous shot, no cuts.
+overall_soundscape: Steady rain on the shelter roof, distant traffic hiss.
+non_diegetic_music: N/A
+```
+
+- `<d>[Language] words</d>` holds **only** the language tag and the spoken words.
+  Voice, delivery and identity go *outside* it, next to a `(S1)` speaker id.
+- `(S1)`, `(S2)` are stable ids, assigned in order of first speaking and kept
+  across shots. Non-speaking characters get none.
+- `[Shot 1]` has no timestamp; later shots carry strictly increasing `MM:SS.mmm`
+  cut times. Budget roughly one cut per 3 s.
+- **Always write `non_diegetic_music: N/A`** unless you want a score. This is the
+  most-cited fix for unwanted music.
+- Camera moves use the documented vocabulary (Push In, Pan Left, Arc Shot,
+  Tracking Shot, Shake Slightly, …) plus an amplitude and a speed. Bare "slow
+  dolly-in" barely moves the camera at 768p; naming the framing change does.
+- Length: 150–250 words for a single shot, 350–450 for a complex one. Under ~100
+  words gives flat results. Dialogue runs about 2.5 words per second.
+
+### Rules that hold regardless of format
+
 - **Describe the voice** (gender, age, accent, deep/bright) and add *"nobody says
   anything else"* — otherwise other characters start talking.
 - **Do not write emphatic instructions** like `IMPORTANT — she says EXACTLY…`. H3
   reads those words out loud.
+- **Quotes are reserved for on-screen text.** Putting speech in quotation marks
+  burns in subtitles; speech belongs in `<d>` and nowhere else.
 - **Lock the scene down** for image-to-video: the video starts exactly from the input
   frame, only people already in it appear, nobody walks in, nobody is duplicated, the
   camera moves only when the scene calls for it.
 - If the clip is much longer than the line, add *"then silent, lips closed"*.
+- There is **no negative prompt** — the checkpoint is guidance-distilled and
+  samples at CFG 1. Everything above is positive phrasing for that reason.
+- Dialogue timing is not reliable: a line scheduled at 3.5 s has been observed
+  landing at 5.8 s. Leave slack rather than packing lines.
 
 MiniMax's own [prompt guide](https://huggingface.co/MiniMaxAI/MiniMax-H3) goes further.
 

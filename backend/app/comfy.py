@@ -15,7 +15,7 @@ import json
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
@@ -281,3 +281,80 @@ def generate(
     _download(ref, output_path)
     on_log("Done.")
     return output_path
+
+
+# --------------------------------------------------------------------------- #
+# Pre-flight: do the files the workflow names actually exist on that ComfyUI?
+# --------------------------------------------------------------------------- #
+# Every loader whose filename is a dropdown ComfyUI fills from disk. If a
+# workflow was built against one weight profile and the GPU installed another,
+# ComfyUI only says so when you press generate -- it answers /prompt with
+# value_not_in_list and the job dies after the user has written a prompt and
+# waited. Checking at startup turns that into one clear message.
+_FILE_INPUTS = {
+    "UNETLoader": "unet_name",
+    "CLIPLoader": "clip_name",
+    "VAELoader": "vae_name",
+    "LoraLoaderModelOnly": "lora_name",
+    "CheckpointLoaderSimple": "ckpt_name",
+}
+
+
+def missing_files(mode: str) -> List[Dict[str, str]]:
+    """Names the workflow asks for that this ComfyUI cannot offer.
+
+    Returns one entry per bad reference. An empty list means every loader
+    resolves. Raises ComfyError if ComfyUI cannot be reached at all, so a
+    network problem is never reported as a missing file.
+    """
+    workflow = load_workflow(mode)
+    resp = _http.get(f"{config.COMFY_URL}/object_info", timeout=30)
+    resp.raise_for_status()
+    object_info = resp.json()
+
+    bad: List[Dict[str, str]] = []
+    for node_id, node in workflow.items():
+        field = _FILE_INPUTS.get(node.get("class_type", ""))
+        if field is None:
+            continue
+        wanted = node.get("inputs", {}).get(field)
+        if not isinstance(wanted, str):
+            continue  # fed by a link, not a filename
+        spec = (
+            object_info.get(node["class_type"], {})
+            .get("input", {})
+            .get("required", {})
+            .get(field)
+        )
+        # A combo's spec is [[option, ...], {...}]; anything else means the node
+        # changed shape and we should not guess.
+        options = spec[0] if isinstance(spec, list) and spec and isinstance(spec[0], list) else None
+        if options is None or wanted in options:
+            continue
+        bad.append({
+            "node": node_id,
+            "class_type": node["class_type"],
+            "field": field,
+            "wanted": wanted,
+            # Mentioning what IS there turns "missing file" into "wrong profile".
+            "available": ", ".join(str(o) for o in options[:6]) or "(nothing installed)",
+        })
+    return bad
+
+
+def installed_steps(mode: str) -> Optional[int]:
+    """The step count baked into the installed graph, for the UI's slider.
+
+    The UI used to hardcode 8 while the default profile sampled 30, so the
+    number on screen was not the number being run.
+    """
+    try:
+        workflow = load_workflow(mode)
+    except Exception:  # noqa: BLE001 - no workflow yet is not an error here
+        return None
+    for node in workflow.values():
+        if node.get("class_type") == "BasicScheduler":
+            steps = node.get("inputs", {}).get("steps")
+            if isinstance(steps, int):
+                return steps
+    return None
