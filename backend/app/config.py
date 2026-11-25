@@ -31,6 +31,10 @@ BACKEND = os.getenv("H3_BACKEND", "comfy").strip().lower()
 # ComfyUI server (for BACKEND=comfy).
 COMFY_URL = os.getenv("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 
+# Shared secret when ComfyUI sits behind the Colab token proxy (see colab/). Empty
+# for a ComfyUI you reach directly on localhost.
+COMFY_TOKEN = os.getenv("COMFY_TOKEN", "").strip()
+
 # Folder holding the exported ComfyUI API workflow(s) + mapping.json.
 WORKFLOW_DIR = Path(os.getenv("H3_WORKFLOW_DIR", BASE_DIR / "workflows"))
 WORKFLOW_DIR.mkdir(parents=True, exist_ok=True)
@@ -65,5 +69,7 @@ CORS_ORIGINS = [
 
 # Generation limits (24 fps, 5-15 s per the model card).
 FPS = 24
-MIN_FRAMES = 120  # ~5 s
-MAX_FRAMES = 360  # ~15 s
+# Both ends sit ON the 17n+5 grid the video VAE decodes. 360 is not on it, and
+# snapping 360 down landed on 345 (14.4 s) -- the model really does reach 362.
+MIN_FRAMES = 124  # 17*7  + 5 = 5.17 s
+MAX_FRAMES = 362  # 17*21 + 5 = 15.08 s

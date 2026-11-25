@@ -1,0 +1,242 @@
+# Generate on a rented Colab GPU
+
+This is the path to use. ComfyUI and the MiniMax-H3 weights live on a Colab GPU you
+rent by the hour; this repo's backend talks to it over an authenticated tunnel and
+the UI behaves exactly as if the model were local. Your own machine never loads a
+model, so a laptop is enough.
+
+| | local `diffusers` (DEPLOY.md) | **Colab + ComfyUI (here)** |
+|---|---|---|
+| weights to download | ~130 GB bf16 | **42 GB** int8-convrot |
+| GPU needed | 80 GB VRAM, or 32 GB + 75 GB RAM | **none of your own** |
+| first setup | hours | **3–6 min** |
+| per 6–8 s clip | minutes, if it fits at all | **1–2.5 min** |
+| cost | your hardware | ~10 compute units/hour |
+
+On a Google AI Ultra plan that is roughly 100–200 GPU hours a month (1,000–2,000 CU),
+AI Pro about 50. Idle time bills too, so step 4 matters.
+
+Approach and numbers follow [ISEMI's MiniMax-H3 on Colab guide](https://isemi.io/blog/run-minimax-h3-google-colab);
+the scripts here are this repo's own implementation of it.
+
+---
+
+## 0. Rehearse first (optional, almost free)
+
+Before spending compute units on 42 GB, you can prove the whole chain — tunnel,
+token, workflow build — on a **CPU runtime**:
+
+```python
+# Colab, Runtime -> Change runtime type -> CPU
+!python h3_colab_setup.py --dry-run
+```
+
+It installs ComfyUI, starts it with `--cpu` and tunnels it. No GPU, no weights, so it
+cannot render — but it serves `/object_info`, which is all `app.tpl2api` needs. Run
+step 2 against it and you will know the token works and the workflows build before any
+GPU is involved. Then switch the runtime to G4 and do it for real.
+
+## 1. Rent the GPU and install H3
+
+Ask for **G4** (RTX PRO 6000, 96 GB, Blackwell). It runs the NVFP4 text encoder, which
+is 15.7 GB instead of 27.1 GB — that is what makes the download 42 GB and the setup a
+few minutes. **H100** works too; the script then picks the INT8 encoder automatically.
+
+### Option A — notebook (works on Windows, no CLI)
+
+1. Open <https://colab.research.google.com> → new notebook → **Runtime → Change runtime
+   type → GPU → G4**.
+2. Upload `colab/h3_colab_setup.py` (the file-tray on the left), or paste its contents
+   into a cell.
+3. Run one cell:
+
+   ```python
+   !python h3_colab_setup.py                      # balanced (~42 GB)
+   # !python h3_colab_setup.py --profile fast     # ~37 GB, 4 steps
+   # !python h3_colab_setup.py --profile quality  # ~56 GB, full 33B, 50 steps
+   # !python h3_colab_setup.py --ref2v            # + voice-sample mode (~+23 GB)
+   ```
+
+   | Profile | DiT | Steps | Download | Use it when |
+   |---|---|---:|---:|---|
+   | `fast` | pruned w6a8 `15.98 GB` | 4 | 37 GB | drafting, or the card is tight |
+   | `balanced` *(default)* | pruned int8 `20.97 GB` | 8 | 42 GB | the usual choice |
+   | `quality` | **unpruned 33B** int8 `34.04 GB` | 50 | 56 GB | final renders, 48 GB+ card |
+
+   `quality` also keeps the video VAE in fp16 instead of int8 — it is the last
+   step before pixels, so quantizing it shows up directly in the output — and
+   skips the turbo LoRA for the undistilled 50-step path.
+
+4. Wait for `READY` and copy the two lines it prints:
+
+   ```
+   READY
+   COMFY_URL=https://something-random.trycloudflare.com
+   COMFY_TOKEN=xJ3f…
+   ```
+
+Keep the notebook tab open. The cell finishes but ComfyUI, the proxy and the tunnel
+keep running — the script starts them detached on purpose.
+
+### Option B — Colab CLI (Linux, macOS, or WSL)
+
+```bash
+uv tool install google-colab-cli      # or: pip install google-colab-cli
+colab auth                            # opens a sign-in link
+cd colab && ./h3-colab.sh up          # rents a G4, installs, prints URL + token
+```
+
+`./h3-colab.sh status` shows the GPU and your CU balance, `logs` tails ComfyUI,
+`down` releases the machine. The CLI is Linux/macOS only, which is why Option A
+exists.
+
+---
+
+## 2. Point this repo at it
+
+```powershell
+cd E:\H3Minimax\backend
+.\setup-colab.ps1 -Url https://something-random.trycloudflare.com -Token xJ3f…
+```
+
+That writes `COMFY_URL` / `COMFY_TOKEN` into `.env` and then builds the workflows,
+which also proves the tunnel and token work. On Linux/macOS do it by hand:
+
+```bash
+cd backend
+cp .env.example .env            # then edit COMFY_URL and COMFY_TOKEN
+COMFY_URL=… COMFY_TOKEN=… python -m app.tpl2api t2v i2v
+```
+
+`app.tpl2api` downloads the official Comfy-Org H3 templates, flattens their subgraph
+into API format (what the ComfyUI web UI's "Save (API Format)" would give you), turns
+the turbo LoRA **on**, and writes `workflows/t2v.json`, `workflows/i2v.json` and a
+matching `workflows/mapping.json`. It asks the Colab ComfyUI for its node schemas
+rather than guessing them, so a mismatch is an error you can read instead of a video
+that renders nonsense. Re-run it with `--refresh` after Comfy updates a template.
+
+You should see something like:
+
+```
+[t2v] video_minimax_h3_t2v
+  folded ComfyMathExpression -> 124
+  folded ComfySwitchNode -> 8
+  wrote t2v.json (15 nodes) and mapping.json
+```
+
+## 3. Run the UI
+
+```powershell
+cd E:\H3Minimax\backend ;  .\run.ps1      # terminal A -> :8000
+cd E:\H3Minimax\frontend ; npm install ; npm run dev   # terminal B -> :5173
+```
+
+Open <http://localhost:5173>. The **Live** badge lights up when the Colab ComfyUI
+answers. Generate, and the mp4 (with stereo audio) lands in `backend\outputs`.
+
+You can also open ComfyUI itself in a browser — the script prints a `BROWSER_UI` link
+with the token in it. Handy for editing the graph by hand; `tpl2api` keeps working
+against whatever node classes that ComfyUI has.
+
+## 4. Release the machine
+
+It bills while idle, so this is not optional:
+
+```bash
+./h3-colab.sh down      # CLI
+```
+
+or, in the notebook: `!python h3_colab_setup.py --stop`, then **Runtime → Disconnect
+and delete runtime**. Check for strays with `colab sessions` — a duplicate session is
+the usual reason a balance drops fast.
+
+---
+
+## Where the speed actually comes from
+
+Nothing in this repo's Python affects render time — `comfy.py` queues a job and
+polls. Every lever is on the ComfyUI side, and they multiply:
+
+| Lever | Effect | How |
+|---|---|---|
+| **Steps** | 50 → 8 → 4 is **6–12× fewer forward passes**. Biggest lever by far. | turbo LoRA + `--profile` |
+| No CFG | halves the passes *per* step | built in — the checkpoint is guidance-distilled |
+| **DiT size** | less weight moved per step | `fast` 16 GB vs `quality` 34 GB |
+| **Resolution** | the 544 short edge is ~2.3× faster per step than 768 | "Quality: Fast" in the UI |
+| **Offload** | staying inside VRAM is far faster than spilling to host RAM | set automatically from detected VRAM |
+| Frame count | linear in render time | the duration slider |
+
+`h3_colab_setup.py` picks ComfyUI's memory mode from your card against the
+weights it just downloaded: `--highvram` when everything fits with room to
+spare, ComfyUI's normal load-and-evict in the middle, `--lowvram` when it does
+not fit. Add anything else with `--comfy-arg`, e.g.
+`--comfy-arg --use-sage-attention` if you installed SageAttention.
+
+Keep the step count and the LoRA in agreement — an 8-step LoRA sampled at 4
+steps looks half-finished, and 4-step weights at 8 steps just burns time. The
+setup script prints the `tpl2api` line that matches the profile it installed.
+
+## Settings that matter
+
+- **24 fps, frame count must be `17k + 5`.** 5 s = 124, 6 s = 158, 8 s = 192,
+  10 s = 243, max ~15 s. The UI's duration slider already snaps to this grid.
+- **Resolution**: 768 short edge — `1344×768` landscape, `768×1344` portrait. The
+  H3 node *stretches* its input image, so **crop your image to that aspect ratio
+  before uploading** or the result is visibly squashed.
+- **Steps**: 8, with the 8-step turbo LoRA (`res_multistep` sampler). `tpl2api`
+  wires this up; pass `--no-turbo` for the template's slower 20-step path.
+- **No negative prompt, no CFG** — the checkpoint is guidance-distilled.
+- 2K output needs the separate H3-Regenerate-2K step, which is not part of this repo.
+
+## Writing prompts for H3
+
+Audio is generated jointly with the video, so the prompt describes both.
+
+- **Dialogue** goes in a `<d>` tag with the language: `<d>[Vietnamese] Tôi về rồi.</d>`
+- **Give beats, with timings**: `1–3.5s: she looks straight ahead and says exactly
+  once: <d>[Vietnamese] Tôi về rồi.</d>`
+- **Describe the voice** (gender, age, accent, deep/bright) and add *"nobody says
+  anything else"* — otherwise other characters start talking.
+- **Do not write emphatic instructions** like `IMPORTANT — she says EXACTLY…`. H3
+  reads those words out loud.
+- **Lock the scene down** for image-to-video: the video starts exactly from the input
+  frame, only people already in it appear, nobody walks in, nobody is duplicated, the
+  camera moves only when the scene calls for it.
+- If the clip is much longer than the line, add *"then silent, lips closed"*.
+
+MiniMax's own [prompt guide](https://huggingface.co/MiniMaxAI/MiniMax-H3) goes further.
+
+## When something goes wrong
+
+| Symptom | Cause / fix |
+|---|---|
+| Cell prints `ERROR …` | the message says what failed; `h3-logs/comfyui.log` on the VM has the detail |
+| Cell got cut off mid-download | it went quiet too long. The script heartbeats every 20 s; re-run it, nothing re-downloads |
+| `G4` unavailable | take `H100` (`--gpu H100`); the INT8 encoder is picked for you |
+| Can't rent another GPU | about 3 concurrent GPUs is the cap |
+| `tpl2api` says *not installed on this ComfyUI* | the VM is on an older ComfyUI. Re-run setup with `--comfy-tag v0.46.1` or newer |
+| `tpl2api` says *no longer line up with the template* | A node class gained or lost a widget in the middle, so values would shift onto the wrong inputs. `--refresh` to re-pull the template; if it persists, pin ComfyUI to the tag the template targets. (Widgets merely *added at the end* are fine — those take ComfyUI's own defaults.) |
+| Backend says *ComfyUI not reachable* | the tunnel hostname changes every session — re-run `setup-colab.ps1` with the new URL |
+| 401 from the tunnel | `COMFY_TOKEN` in `.env` does not match what the cell printed |
+| Character reads its own name, or says the line twice | use only the `<d>` tag, and *"says exactly once"* |
+| A stranger appears / camera wanders | add the lock-in sentences above, then re-roll with a new seed |
+| Output looks squashed | the input image was not cropped to 1344×768 / 768×1344 |
+| Balance dropping fast | a duplicate or forgotten session. `colab sessions`, then stop the extras |
+
+## What runs where
+
+```
+your machine                          Colab GPU (G4 / H100)
+┌───────────────────────────┐         ┌──────────────────────────────────┐
+│ frontend  :5173           │         │ cloudflared  (public https)      │
+│   └─ backend :8000        │ ──────► │   └─ token proxy :8189           │
+│        comfy.py           │  https  │        └─ ComfyUI :8188          │
+│        tpl2api.py         │         │             MiniMax-H3, 42 GB    │
+└───────────────────────────┘         └──────────────────────────────────┘
+```
+
+The proxy is there because a `trycloudflare.com` hostname is public and ComfyUI has
+no authentication of its own: without it, anyone who learned the URL could queue jobs
+on your GPU and read files through `/view`. It accepts the token as a bearer header
+(the backend), a `?token=` query (your browser, which then gets a cookie), and relays
+WebSockets so the ComfyUI UI still works. `--no-auth` skips it, and says so loudly.

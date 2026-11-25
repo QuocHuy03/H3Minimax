@@ -26,6 +26,14 @@ class ComfyError(RuntimeError):
     pass
 
 
+# One session for every call. When ComfyUI sits behind the Colab token proxy the
+# bearer token travels on all of them -- including /view, which is how the mp4
+# comes back.
+_http = requests.Session()
+if config.COMFY_TOKEN:
+    _http.headers["Authorization"] = f"Bearer {config.COMFY_TOKEN}"
+
+
 # --------------------------------------------------------------------------- #
 # Workflow + mapping loading
 # --------------------------------------------------------------------------- #
@@ -68,6 +76,21 @@ def load_mapping() -> Dict[str, Any]:
     return _read_json(path)
 
 
+def drop_node(workflow: Dict[str, Any], node_id: str) -> None:
+    """Remove a node and every input that referenced it.
+
+    ``tpl2api`` wires up a loader for both the first and the last frame, but a job
+    usually sends only one. Queuing the unused loader would make ComfyUI fail on a
+    filename nobody uploaded, so it goes away instead. Only ever used on optional
+    inputs (the H3 node takes first_frame/last_frame optionally).
+    """
+    workflow.pop(node_id, None)
+    for node in workflow.values():
+        for field, value in list(node.get("inputs", {}).items()):
+            if isinstance(value, list) and len(value) == 2 and value[0] == node_id:
+                del node["inputs"][field]
+
+
 def _resolve_node_id(workflow: Dict[str, Any], spec: Dict[str, Any]) -> Optional[str]:
     """A spec targets a node by "node" (id) or by "title" (_meta.title)."""
     if "node" in spec:
@@ -85,7 +108,7 @@ def _resolve_node_id(workflow: Dict[str, Any], spec: Dict[str, Any]) -> Optional
 # --------------------------------------------------------------------------- #
 def ping() -> bool:
     try:
-        r = requests.get(f"{config.COMFY_URL}/system_stats", timeout=4)
+        r = _http.get(f"{config.COMFY_URL}/system_stats", timeout=4)
         return r.ok
     except requests.RequestException:
         return False
@@ -95,7 +118,7 @@ def _upload_image(path: str) -> str:
     p = Path(path)
     with p.open("rb") as f:
         files = {"image": (p.name, f, "application/octet-stream")}
-        r = requests.post(
+        r = _http.post(
             f"{config.COMFY_URL}/upload/image",
             files=files,
             data={"overwrite": "true"},
@@ -110,7 +133,7 @@ def _upload_image(path: str) -> str:
 
 
 def _queue(workflow: Dict[str, Any], client_id: str) -> str:
-    r = requests.post(
+    r = _http.post(
         f"{config.COMFY_URL}/prompt",
         json={"prompt": workflow, "client_id": client_id},
         timeout=30,
@@ -130,7 +153,7 @@ def _wait(prompt_id: str, on_log: Callable[[str], None], timeout_s: int = 1800) 
         if time.time() - t0 > timeout_s:
             raise ComfyError("Timed out waiting for ComfyUI.")
         try:
-            r = requests.get(f"{config.COMFY_URL}/history/{prompt_id}", timeout=10)
+            r = _http.get(f"{config.COMFY_URL}/history/{prompt_id}", timeout=10)
             if r.ok and prompt_id in r.json():
                 return r.json()[prompt_id]
         except requests.RequestException:
@@ -172,7 +195,7 @@ def _find_output(history: Dict[str, Any], output_node: Optional[str]) -> Dict[st
 
 
 def _download(ref: Dict[str, str], dest: Path) -> None:
-    r = requests.get(
+    r = _http.get(
         f"{config.COMFY_URL}/view",
         params={"filename": ref["filename"], "subfolder": ref["subfolder"], "type": ref["type"]},
         timeout=120,
@@ -233,6 +256,11 @@ def generate(
     for spec in conf.get("images", []):
         src = chosen.get(spec.get("from", "first"))
         if not src:
+            if spec.get("prune_if_missing"):
+                nid = _resolve_node_id(workflow, spec)
+                if nid is not None:
+                    drop_node(workflow, nid)
+                    on_log(f"No {spec.get('from')} frame: dropped loader node {nid}.")
             continue
         nid = _resolve_node_id(workflow, spec)
         if nid is None:

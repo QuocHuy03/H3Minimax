@@ -22,6 +22,9 @@ backend/workflows/mapping.json
 backend/workflows/t2v.json
 backend/workflows/i2v.json
 backend/workflows/workflow.json
+backend/workflows/r2v.json
+backend/workflows/multiframe.json
+backend/workflows/templates/
 
 # misc
 .ui-preview.png

@@ -41,11 +41,13 @@ const RESOLUTIONS: Record<string, { native: [number, number]; fast: [number, num
   "3:4": { native: [768, 1024], fast: [544, 736] },
 };
 
+// 17n+5 is the grid the video VAE decodes; 124 (5.17 s) and 362 (15.08 s) are
+// the first and last values on it inside the model's 5-15 s window.
 function snapFrames(frames: number): number {
-  const clamped = Math.max(120, Math.min(360, Math.round(frames)));
+  const clamped = Math.max(124, Math.min(362, Math.round(frames)));
   let n = Math.ceil((clamped - 5) / 17);
   let snapped = 17 * n + 5;
-  while (snapped > 360) snapped = 17 * --n + 5;
+  while (snapped > 362) snapped = 17 * --n + 5;
   return snapped;
 }
 
@@ -57,9 +59,11 @@ export default function App() {
 
   const [prompt, setPrompt] = useState("");
   const [seconds, setSeconds] = useState(5);
-  const [steps, setSteps] = useState(50);
+  // 8 = the turbo 8-step LoRA the Colab/ComfyUI build ships with.
+  const [steps, setSteps] = useState(8);
   const [aspect, setAspect] = useState<keyof typeof RESOLUTIONS>("16:9");
-  const [quality, setQuality] = useState<"native" | "fast">("fast");
+  // H3's native canvas is a 768 short edge, and the turbo LoRA is tuned for it.
+  const [quality, setQuality] = useState<"native" | "fast">("native");
   const [seed, setSeed] = useState<string>("");
   const [firstFrame, setFirstFrame] = useState<File | null>(null);
   const [lastFrame, setLastFrame] = useState<File | null>(null);
@@ -246,7 +250,7 @@ export default function App() {
                     <span className="text-sm font-medium">{steps}</span>
                   </div>
                   <Slider
-                    min={10}
+                    min={4}
                     max={60}
                     step={1}
                     value={[steps]}

@@ -64,7 +64,8 @@ async def generate(
     mode: str = Form(...),  # "t2v" | "i2v"
     prompt: str = Form(...),
     num_frames: int = Form(124),
-    num_inference_steps: int = Form(50),
+    num_inference_steps: int = Form(8),  # the turbo 8-step LoRA
+
     seed: Optional[int] = Form(None),
     width: Optional[int] = Form(None),
     height: Optional[int] = Form(None),

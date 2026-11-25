@@ -1,4 +1,8 @@
-# Deploy & run on the GPU machine (REAL mode)
+# Deploy & run on your own GPU machine (local `diffusers`)
+
+> **This is the heavy, optional path.** It downloads ~130 GB of bf16 weights and wants
+> 80 GB of VRAM. Unless you already own that hardware, use **[COLAB.md](COLAB.md)**
+> instead: 42 GB of int8 weights on a rented GPU, nothing installed here, same UI.
 
 Full steps to run MiniMax-H3 for real on a strong NVIDIA box.
 

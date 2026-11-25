@@ -19,5 +19,5 @@ if (-not (Test-Path ".venv")) {
 & ".venv\Scripts\python.exe" -m pip install --upgrade pip
 & ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 
-Write-Host "Starting API on http://127.0.0.1:8000 (H3_MOCK=$($env:H3_MOCK))" -ForegroundColor Green
+Write-Host "Starting API on http://127.0.0.1:8000 (backend=$($env:H3_BACKEND) comfy=$($env:COMFY_URL))" -ForegroundColor Green
 & ".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
