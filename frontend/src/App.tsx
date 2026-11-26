@@ -59,10 +59,14 @@ export default function App() {
 
   const [prompt, setPrompt] = useState("");
   const [seconds, setSeconds] = useState(5);
-  // Seeded from the installed workflow once /api/config answers. Hardcoding it
-  // meant the slider read 8 while the default profile sampled 30.
-  const [steps, setSteps] = useState(8);
+  // Seeded from the installed workflow once /api/config answers; 30 is only the
+  // fallback for before that, and it matches the default profile. Hardcoding 8
+  // meant the slider read one number while the graph sampled another.
+  const [steps, setSteps] = useState(30);
   const [stepsTouched, setStepsTouched] = useState(false);
+  // Draft first is the right default when a draft graph exists: it is the same
+  // weights, so what you judge on the draft is what the final render keeps.
+  const [draft, setDraft] = useState(false);
   const [aspect, setAspect] = useState<keyof typeof RESOLUTIONS>("16:9");
   // H3's native canvas is a 768 short edge, and the turbo LoRA is tuned for it.
   const [quality, setQuality] = useState<"native" | "fast">("native");
@@ -83,6 +87,7 @@ export default function App() {
         setCfg(c);
         // Don't clobber a number the user has already moved.
         if (typeof c.steps === "number" && !stepsTouched) setSteps(c.steps);
+        if (c.has_draft) setDraft(true);
       })
       .catch(() => setError("Cannot reach the backend on :8000."));
     refreshJobs();
@@ -124,7 +129,7 @@ export default function App() {
   const realSeconds = (frames / FPS).toFixed(1);
   const [w, h] = RESOLUTIONS[aspect][quality];
 
-  async function onSubmit() {
+  async function onSubmit(override?: { seed?: number; draft?: boolean }) {
     setError(null);
     if (!prompt.trim()) {
       setError("Enter a prompt first.");
@@ -141,11 +146,17 @@ export default function App() {
         prompt,
         num_frames: frames,
         num_inference_steps: steps,
-        seed: seed.trim() === "" ? null : Number(seed),
+        seed:
+          override?.seed !== undefined
+            ? override.seed
+            : seed.trim() === ""
+              ? null
+              : Number(seed),
         width: w,
         height: h,
         image: mode === "i2v" ? firstFrame : null,
         last_image: mode === "i2v" ? lastFrame : null,
+        draft: override?.draft !== undefined ? override.draft : draft,
       });
       setActiveId(job.id);
       setJobs((prev) => [job, ...prev]);
@@ -251,6 +262,39 @@ export default function App() {
               </div>
               <p className="text-xs text-muted-foreground">Canvas {w} x {h} px</p>
 
+              {cfg?.has_draft && (
+                <div className="space-y-2">
+                  <Label>Pass</Label>
+                  <Select
+                    value={draft ? "draft" : "final"}
+                    onValueChange={(v) => {
+                      const isDraft = v === "draft";
+                      setDraft(isDraft);
+                      // Keep the step count honest: the two graphs sample
+                      // different amounts, and the UI patches steps per job.
+                      const n = isDraft ? cfg?.draft_steps : cfg?.steps;
+                      if (typeof n === "number") setSteps(n);
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="draft">
+                        Draft - turbo LoRA, {cfg.draft_steps ?? 8} steps
+                      </SelectItem>
+                      <SelectItem value="final">
+                        Final - base model, {cfg.steps ?? 30} steps
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Same weights either way, so a draft shows you the real framing and
+                    motion. Find a seed on drafts, then render it final.
+                  </p>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -313,9 +357,9 @@ export default function App() {
                 </div>
               )}
 
-              <Button className="w-full" disabled={busy} onClick={onSubmit}>
+              <Button className="w-full" disabled={busy} onClick={() => void onSubmit()}>
                 {busy && <Loader2 className="animate-spin" />}
-                {busy ? "Submitting" : "Generate"}
+                {busy ? "Submitting" : cfg?.has_draft && draft ? "Generate draft" : "Generate"}
               </Button>
               <p className="text-xs text-muted-foreground">
                 No negative prompt or guidance scale — MiniMax-H3 is guidance-distilled. Output carries native stereo audio.
@@ -330,7 +374,15 @@ export default function App() {
                 <CardTitle>Result</CardTitle>
               </CardHeader>
               <CardContent className="p-5">
-                <Preview job={active} />
+                <Preview
+                  job={active}
+                  onRenderFinal={(s) => {
+                    setSeed(String(s));
+                    setDraft(false);
+                    if (typeof cfg?.steps === "number") setSteps(cfg.steps);
+                    void onSubmit({ seed: s, draft: false });
+                  }}
+                />
               </CardContent>
             </Card>
 
@@ -438,7 +490,13 @@ function StatusDot({ status }: { status: Job["status"] }) {
   return <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${color}`} />;
 }
 
-function Preview({ job }: { job: Job | null }) {
+function Preview({
+  job,
+  onRenderFinal,
+}: {
+  job: Job | null;
+  onRenderFinal?: (seed: number) => void;
+}) {
   if (!job) {
     return (
       <div className="flex min-h-56 items-center justify-center rounded-md border border-dashed bg-muted/30 text-sm text-muted-foreground">
@@ -458,6 +516,18 @@ function Preview({ job }: { job: Job | null }) {
           playsInline
           className="w-full rounded-md bg-black"
         />
+        {typeof job.params?.seed === "number" && (
+          <p className="text-xs text-muted-foreground">
+            Seed <span className="font-mono">{job.params.seed}</span>
+            {job.params?.draft ? " - draft pass" : ""}
+          </p>
+        )}
+        {/* The whole point of the draft pass: keep this noise, spend the steps. */}
+        {job.params?.draft === true && typeof job.params?.seed === "number" && onRenderFinal && (
+          <Button className="w-full" onClick={() => onRenderFinal(job.params.seed as number)}>
+            Render final at this seed
+          </Button>
+        )}
         <Button asChild variant="secondary" className="w-full">
           <a href={job.video_url} download>
             <Download /> Download mp4

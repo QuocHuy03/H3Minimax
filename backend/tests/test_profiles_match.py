@@ -56,7 +56,14 @@ def test_filenames_and_steps_agree() -> None:
             "lora": Path(installed["lora"]).name if installed["lora"] else None,
             "steps": installed["steps"],
         }
+        # The draft graph is built from these, and the LoRA it names has to be
+        # one the installer actually downloads.
+        if installed.get("draft_lora"):
+            checks["draft_lora"] = Path(installed["draft_lora"]).name
+            checks["draft_steps"] = installed["draft_steps"]
+        elif graph.get("draft_lora"):
+            problems.append(f"{name}: graph builds a draft but nothing installs its LoRA")
         for field, expected in checks.items():
-            if graph[field] != expected:
+            if graph.get(field) != expected:
                 problems.append(f"{name}.{field}: graph={graph[field]!r} installed={expected!r}")
     assert not problems, "profile drift:\n  " + "\n  ".join(problems)

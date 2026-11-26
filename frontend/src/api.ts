@@ -12,6 +12,9 @@ export interface ServerConfig {
   /** Step count baked into the installed workflow, so the slider shows the
    *  number that will actually be sampled rather than a hardcoded guess. */
   steps?: number | null;
+  /** Whether a fast draft graph was built, and what it samples. */
+  has_draft?: boolean;
+  draft_steps?: number | null;
   /** Loaders in the installed graph naming a file this ComfyUI does not have.
    *  Non-empty means the workflow and the GPU's weights disagree. */
   missing_files?: MissingFile[];
@@ -56,6 +59,8 @@ export interface GenerateInput {
   height?: number | null;
   image?: File | null;
   last_image?: File | null;
+  /** Render through the fast draft graph: same weights, turbo LoRA patched in. */
+  draft?: boolean;
 }
 
 export async function getConfig(): Promise<ServerConfig> {
@@ -75,6 +80,7 @@ export async function submitJob(input: GenerateInput): Promise<Job> {
   if (input.height) fd.set("height", String(input.height));
   if (input.image) fd.set("image", input.image);
   if (input.last_image) fd.set("last_image", input.last_image);
+  if (input.draft) fd.set("draft", "true");
 
   const r = await fetch("/api/generate", { method: "POST", body: fd });
   if (!r.ok) {

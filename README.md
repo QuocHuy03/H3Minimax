@@ -5,8 +5,9 @@ and image→video, with native stereo audio.
 
 The model runs on **a GPU you rent by the hour** (Colab, RunPod, anywhere Linux).
 Your machine only runs the UI, so a laptop is enough. Three profiles trade size for
-output quality -- the default is the unpruned 33B DiT at 30 steps, 67 GB of int8
-weights that need ~40 GB of VRAM; `balanced` and `fast` go down to 42 and 37 GB.
+output quality -- the default is the unpruned 33B DiT at 30 steps: **64 GiB of
+weights with a 39 GiB peak on the card**, because the text encoder runs and is
+freed before the DiT loads. `balanced` and `fast` are smaller.
 See **[COLAB.md](COLAB.md)** for what machine to provide.
 
 On Artificial Analysis's blind-vote leaderboard H3 is the top open-weight model
@@ -52,6 +53,19 @@ The Vite dev server proxies `/api` → `:8000`, so you only open
 **http://localhost:5173**. The **Live** badge lights up when the Colab ComfyUI answers.
 
 ## How the workflow gets built
+
+### Draft and final, on the same weights
+
+The default profile also builds `<mode>.draft.json`: the same DiT, encoder and
+VAE with the turbo 8-step LoRA patched in. Nothing reloads between a draft and
+its final render, so finding a seed is cheap and what you judged on the draft is
+what the final keeps. The UI shows a **Pass** selector and, on a finished draft,
+a **Render final at this seed** button.
+
+Every job records the seed it actually used, including the random ones. Without
+that a result you liked could not be reproduced.
+
+### Building the graphs
 
 `python -m app.tpl2api t2v i2v` pulls the official Comfy-Org MiniMax-H3 templates,
 flattens their subgraph into ComfyUI **API format**, switches the turbo LoRA on, and

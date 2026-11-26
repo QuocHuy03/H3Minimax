@@ -42,9 +42,18 @@ def _read_json(path: Path) -> Any:
         return json.load(f)
 
 
-def load_workflow(mode: str) -> Dict[str, Any]:
-    """Load the API-format workflow for ``mode`` (falls back to workflow.json)."""
-    candidates = [
+def load_workflow(mode: str, draft: bool = False) -> Dict[str, Any]:
+    """Load the API-format workflow for ``mode`` (falls back to workflow.json).
+
+    ``draft`` picks the fast graph if one was built. It is the same weights with
+    the turbo LoRA patched in, so a draft and its final render reload nothing.
+    Asking for a draft that was never built falls through to the final graph
+    rather than failing -- a slower render is not an error.
+    """
+    candidates = []
+    if draft:
+        candidates.append(config.WORKFLOW_DIR / f"{mode}.draft.json")
+    candidates += [
         config.WORKFLOW_DIR / f"{mode}.json",
         config.WORKFLOW_DIR / "workflow.json",
     ]
@@ -220,12 +229,13 @@ def generate(
     image_path: Optional[str],
     last_image_path: Optional[str],
     output_path: Path,
+    draft: bool = False,
     on_log: Callable[[str], None] = lambda _m: None,
 ) -> Path:
     if not ping():
         raise ComfyError(f"ComfyUI not reachable at {config.COMFY_URL}. Is it running?")
 
-    workflow = load_workflow(mode)
+    workflow = load_workflow(mode, draft=draft)
     mapping = load_mapping()
     conf = mapping.get(mode) or mapping.get("default") or {}
 
@@ -342,14 +352,14 @@ def missing_files(mode: str) -> List[Dict[str, str]]:
     return bad
 
 
-def installed_steps(mode: str) -> Optional[int]:
+def installed_steps(mode: str, draft: bool = False) -> Optional[int]:
     """The step count baked into the installed graph, for the UI's slider.
 
     The UI used to hardcode 8 while the default profile sampled 30, so the
     number on screen was not the number being run.
     """
     try:
-        workflow = load_workflow(mode)
+        workflow = load_workflow(mode, draft=draft)
     except Exception:  # noqa: BLE001 - no workflow yet is not an error here
         return None
     for node in workflow.values():
@@ -358,3 +368,8 @@ def installed_steps(mode: str) -> Optional[int]:
             if isinstance(steps, int):
                 return steps
     return None
+
+
+def has_draft(mode: str) -> bool:
+    """Whether a fast draft graph was built for this mode."""
+    return (config.WORKFLOW_DIR / f"{mode}.draft.json").is_file()

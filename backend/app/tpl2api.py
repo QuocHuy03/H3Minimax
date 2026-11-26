@@ -107,6 +107,12 @@ PROFILES = {
         "encoder": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
         "video_vae": "minimax_h3_video_vae_fp16.safetensors",
         "lora": None,
+        # A second graph, same weights: the turbo LoRA patches this exact DiT,
+        # so <mode>.draft.json and <mode>.json share the encoder, the DiT and
+        # the VAE. Explore seeds and prompts on the draft, then re-render the
+        # keeper at full steps on the same seed with nothing to reload.
+        "draft_lora": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "draft_steps": 8,
         # 30, not 50. Comfy's own H3 docs default to 20 and suggest ~25 when
         # motion matters; the only report of gains past that puts them in fine
         # repeating detail up to ~50. 30 takes the documented range plus margin
@@ -844,10 +850,16 @@ def convert(
     object_info: Dict[str, Any],
     refresh: bool = False,
     profile: str = DEFAULT_PROFILE,
+    draft: bool = False,
     steps: Optional[int] = None,
     lora: Optional[str] = None,
 ) -> Tuple[Path, Path]:
     conf = dict(PROFILES[profile])
+    if draft:
+        if not conf.get("draft_lora"):
+            raise ConvertError(f"profile '{profile}' has no draft pass to build")
+        conf["lora"] = conf["draft_lora"]
+        conf["steps"] = conf["draft_steps"]
     # Explicit flags win, so you can test a LoRA or a step count without
     # inventing a profile for it.
     if steps is not None:
@@ -875,8 +887,10 @@ def convert(
         print(f"  {note}")
     validate(graph, object_info)
 
-    wf_path = config.WORKFLOW_DIR / f"{mode}.json"
+    wf_path = config.WORKFLOW_DIR / (f"{mode}.draft.json" if draft else f"{mode}.json")
     wf_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+    # One mapping for both graphs: the draft differs only in the LoRA and the
+    # step count, and the UI patches the same fields either way.
     map_path = merge_mapping(mode, build_mapping(graph, object_info))
     return wf_path, map_path
 
@@ -890,6 +904,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--refresh", action="store_true", help="re-download the cached templates")
     ap.add_argument("--profile", default=DEFAULT_PROFILE, choices=list(PROFILES),
                     help=f"which installed weight set to wire up (default: {DEFAULT_PROFILE})")
+    ap.add_argument("--no-draft", action="store_true",
+                    help="skip the fast draft graph (<mode>.draft.json)")
     ap.add_argument("--steps", type=int, default=None,
                     help="step count to bake in; match it to the LoRA (4-step LoRA -> 4)")
     ap.add_argument("--lora", default=None, metavar="FILE",

@@ -21,6 +21,7 @@ frontend/*.tsbuildinfo
 backend/workflows/mapping.json
 backend/workflows/t2v.json
 backend/workflows/i2v.json
+backend/workflows/*.draft.json
 backend/workflows/workflow.json
 backend/workflows/r2v.json
 backend/workflows/multiframe.json

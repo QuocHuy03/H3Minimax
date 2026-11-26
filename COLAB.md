@@ -24,15 +24,33 @@ the scripts here are this repo's own implementation of it.
 ## What machine to provide
 
 The default profile is `quality`: the unpruned 33B DiT, an int8 text encoder, an
-fp16 VAE and 30 undistilled steps. Weights load in turn, so what the card has to
-hold is the **biggest single stage (~40 GB)**, not the 67 GB download.
+fp16 VAE and 30 undistilled steps, plus the 8-step turbo LoRA for draft passes.
+Weights load in turn, so what the card has to hold is the **biggest single stage
+(39 GiB)**, not the 64 GiB download.
+
+| Component | GiB |
+|---|---|
+| `minimax_h3_fl2va_int8_convrot` (unpruned DiT) | 31.70 |
+| `qwen3vl_32b_minimax_h3_int8_convrot` (encoder) | 25.28 |
+| `minimax_h3_video_vae_fp16` | 4.85 |
+| `minimax_h3_fl2v_turbo_8step` (drafts only) | 1.82 |
+| `minimax_h3_audio_vae_fp32` | 0.56 |
+| **download** | **64.21** |
+| **peak resident** (encoder alone, or everything else) | **38.93** |
+
+GiB throughout, matching what `nvidia-smi` reports. On a card with room for it,
+`--encoder bf16` swaps the 25.28 GiB encoder for the 47.97 GiB one: 86.90 GiB to
+download and a 47.97 GiB peak. The encoder is what reads the prompt, and the one
+published measurement puts a bf16 encoder at LPIPS 0.044 from the bf16 reference
+against 0.079 for a quantized one behind the same denoiser -- it roughly halved
+the drift. The script says so when the card fits it.
 
 | GPU | Verdict |
 |---|---|
-| **80–96 GB** — H100 80G, A100 80G, RTX PRO 6000 | Everything stays resident, `--highvram`. What to aim for. |
-| **48 GB** — A6000, L40S | Fits with ComfyUI's normal load-and-evict. Fine. |
-| 40 GB — A100 40G | Borderline at 768p × 15 s; expect some offload. |
-| under 40 GB | `quality` will thrash host RAM. Use `--profile balanced` (42 GB) or `fast` (37 GB). |
+| **80–96 GiB** — H100 80G, A100 80G, RTX PRO 6000 | Everything stays resident, `--highvram`, and `--encoder bf16` fits. What to aim for. |
+| **48 GiB** — A6000, L40S, RTX 6000 Ada | Weights fit with room over the 39 GiB peak, but one reported 362-frame run at 1344×768 asked for a single 47 GiB allocation. Fine for ~5 s clips, tight at 15 s. |
+| 40 GiB — A100 40G | Borderline: 39 GiB of weights leaves nothing for activations. Expect offload. |
+| under 40 GiB | `quality` thrashes host RAM. Use `--profile balanced` (39 GiB down, 25 GiB peak) or `fast` (35 / 20). |
 
 The script measures this and warns before it starts.
 
@@ -106,21 +124,24 @@ few minutes. **H100** works too; the script then picks the INT8 encoder automati
 3. Run one cell:
 
    ```python
-   !python h3_colab_setup.py                      # balanced (~42 GB)
-   # !python h3_colab_setup.py --profile fast     # ~37 GB, 4 steps
-   # !python h3_colab_setup.py --profile quality  # ~56 GB, full 33B, 50 steps
-   # !python h3_colab_setup.py --ref2v            # + voice-sample mode (~+23 GB)
+   !python h3_colab_setup.py                       # quality (default)
+   # !python h3_colab_setup.py --encoder bf16      # + better prompt adherence, 80 GiB+ card
+   # !python h3_colab_setup.py --profile balanced  # smaller, pruned DiT + 8-step LoRA
+   # !python h3_colab_setup.py --profile fast      # smallest
+   # !python h3_colab_setup.py --ref2v             # + voice-sample mode
    ```
 
-   | Profile | DiT | Steps | Download | Use it when |
-   |---|---|---:|---:|---|
-   | `fast` | pruned w6a8 `15.98 GB` | 4 | 37 GB | drafting, or the card is tight |
-   | `balanced` *(default)* | pruned int8 `20.97 GB` | 8 | 42 GB | the usual choice |
-   | `quality` | **unpruned 33B** int8 `34.04 GB` | 50 | 56 GB | final renders, 48 GB+ card |
+   | Profile | DiT | Steps | Download | Peak | Use it when |
+   |---|---|---:|---:|---:|---|
+   | `fast` | pruned w6a8 `14.89` | 4 | 34.50 | 19.89 | the card is tight |
+   | `balanced` | pruned int8 `19.53` | 8 | 39.14 | 24.53 | a 24–32 GiB card |
+   | `quality` *(default)* | **unpruned 33B** int8 `31.70` | 30 | 64.21 | 38.93 | 48 GiB+ card |
 
-   `quality` also keeps the video VAE in fp16 instead of int8 — it is the last
-   step before pixels, so quantizing it shows up directly in the output — and
-   skips the turbo LoRA for the undistilled 50-step path.
+   All GiB. `quality` also keeps the video VAE in fp16 instead of int8 — it is the
+   last step before pixels, so quantizing it shows up directly — uses the int8
+   text encoder rather than the 4-bit one, and samples the base model with no
+   turbo LoRA. It still downloads the 8-step LoRA, because that is what the
+   draft pass runs on.
 
 4. Wait for `READY` and copy the two lines it prints:
 
@@ -207,6 +228,26 @@ the usual reason a balance drops fast.
 
 ---
 
+## Draft, then final — on the same weights
+
+`quality` installs the 8-step turbo LoRA even though the final graph doesn't use
+it, and `app.tpl2api` builds a second graph, `<mode>.draft.json`, that does. Both
+graphs load the **same** DiT, encoder and VAE, so switching between them patches
+a LoRA and reloads nothing.
+
+That makes seed-hunting cheap without making it misleading. The one measured
+study of H3's turbo LoRAs (100 clips per setting, VLM-judged) found the 8-step
+LoRA held its usable-clip rate and moved identity only 2.90 → 2.82, while the
+4-step one visibly lost realism and detail. So a draft is close enough to judge
+framing, motion and timing by — then you spend the 30 steps on the one you kept.
+
+In the UI: a **Pass** selector, and on any finished draft a **Render final at
+this seed** button. Every job prints and records the seed it used, random ones
+included — a result you can't reproduce isn't worth much.
+
+Comfy's own H3 docs give the same advice from the other direction: turn Turbo
+off for final renders.
+
 ## Where the speed actually comes from
 
 Nothing in this repo's Python affects render time — `comfy.py` queues a job and
@@ -214,9 +255,9 @@ polls. Every lever is on the ComfyUI side, and they multiply:
 
 | Lever | Effect | How |
 |---|---|---|
-| **Steps** | 50 → 8 → 4 is **6–12× fewer forward passes**. Biggest lever by far. | turbo LoRA + `--profile` |
-| No CFG | halves the passes *per* step | built in — the checkpoint is guidance-distilled |
-| **DiT size** | less weight moved per step | `fast` 16 GB vs `quality` 34 GB |
+| **Steps** | 30 → 8 → 4 is **4–8× fewer forward passes**. Biggest lever by far. | the draft pass, or `--profile` |
+| No CFG | halves the passes *per* step | built in — the checkpoint samples at CFG 1 |
+| **DiT size** | less weight moved per step | `fast` 14.89 GiB vs `quality` 31.70 GiB |
 | **Resolution** | the 544 short edge is ~2.3× faster per step than 768 | "Quality: Fast" in the UI |
 | **Offload** | staying inside VRAM is far faster than spilling to host RAM | set automatically from detected VRAM |
 | Frame count | linear in render time | the duration slider |

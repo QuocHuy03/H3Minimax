@@ -46,6 +46,8 @@ def get_config():
         # has them. A graph built for one profile against a GPU holding another
         # otherwise fails only at render time, after the user has waited.
         info["steps"] = comfy.installed_steps("t2v")
+        info["has_draft"] = comfy.has_draft("t2v")
+        info["draft_steps"] = comfy.installed_steps("t2v", draft=True)
         if info["comfy_online"]:
             try:
                 info["missing_files"] = comfy.missing_files("t2v")
@@ -73,7 +75,12 @@ async def generate(
     mode: str = Form(...),  # "t2v" | "i2v"
     prompt: str = Form(...),
     num_frames: int = Form(124),
-    num_inference_steps: int = Form(8),  # the turbo 8-step LoRA
+    # Only a fallback: the UI seeds this from the installed graph via
+    # /api/config, so the number sent is the number that graph samples.
+    num_inference_steps: int = Form(30),
+    # Render through <mode>.draft.json if it was built: same weights, turbo
+    # LoRA patched in, for exploring seeds and prompts cheaply.
+    draft: bool = Form(False),
 
     seed: Optional[int] = Form(None),
     width: Optional[int] = Form(None),
@@ -97,6 +104,7 @@ async def generate(
         "height": int(height) if height else None,
         "image_path": _save_upload(image) if (mode == "i2v" and image) else None,
         "last_image_path": _save_upload(last_image) if (mode == "i2v" and last_image) else None,
+        "draft": bool(draft),
     }
 
     job = jobs.submit(mode, params)

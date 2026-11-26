@@ -64,11 +64,19 @@ def _run(job: Job) -> None:
         out_name = f"{job.id}.mp4"
         out_path = config.OUTPUT_DIR / out_name
         p = job.params
+        # Resolve the seed here, not inside the backend, and write it back into
+        # the job. A random seed chosen deeper down is invisible: the one result
+        # you wanted could never be reproduced, and a draft could never be
+        # re-rendered at full quality on the same noise.
+        if p.get("seed") is None:
+            with _lock:
+                p["seed"] = uuid.uuid4().int % (2**31)
+        _log(job, f"Seed {p['seed']}.")
         common = dict(
             prompt=p["prompt"],
             num_frames=p["num_frames"],
             num_inference_steps=p["num_inference_steps"],
-            seed=p.get("seed"),
+            seed=p["seed"],
             width=p.get("width"),
             height=p.get("height"),
             image_path=p.get("image_path"),
@@ -77,7 +85,9 @@ def _run(job: Job) -> None:
             on_log=lambda m: _log(job, m),
         )
         if config.BACKEND == "comfy":
-            comfy.generate(mode=job.mode, **common)
+            if p.get("draft"):
+                _log(job, "Draft pass: turbo LoRA on the same weights.")
+            comfy.generate(mode=job.mode, draft=bool(p.get("draft")), **common)
         else:
             model.generate(**common)
         with _lock:

@@ -96,6 +96,16 @@ PROFILES = {
         # measured Wan2.1 at only 27-28 dB PSNR between attention backends --
         # video DiTs are precision-sensitive. The fast profiles keep it.
         "fast_flags": False,
+        # Downloaded but not wired into the final graph. It is 1.8 GiB on top of
+        # 37, and it buys a draft pass on the *same* weights: the turbo LoRA is
+        # a patch on this exact DiT, so a draft and its final render share the
+        # encoder, the DiT and the VAE, with nothing to reload between them.
+        # That is what makes exploring seeds cheap -- the measured cost of the
+        # 8-step LoRA is small (usable-clip rate held, identity 2.90 -> 2.82),
+        # so a draft is close enough to judge framing and motion by, then the
+        # keeper re-renders at 30 steps on the same seed.
+        "draft_lora": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "draft_steps": 8,
         "note": "unpruned 33B DiT, int8 encoder, fp16 VAE, no turbo -- best output",
     },
 }
@@ -199,13 +209,11 @@ def gpu_info(allow_cpu: bool = False) -> dict:
         "compute_cap": cap,
         "cc_major": major,
         "vram_mb": int(re.sub(r"[^0-9]", "", mem) or 0),
-        # NVFP4 kernels only exist on Blackwell (cc 10.x: RTX PRO 6000 / B200 / 5090).
-        "encoder": "nvfp4" if major >= 10 else "int8",
     }
 
 
-def free_disk_gb(path: Path) -> float:
-    return shutil.disk_usage(str(path)).free / 1e9
+def free_disk_gib(path: Path) -> float:
+    return shutil.disk_usage(str(path)).free / 2**30
 
 
 # --------------------------------------------------------------------------- #
@@ -250,7 +258,11 @@ def install_comfy(tag: str) -> None:
 
 
 def file_sizes(paths: "list[str]") -> "dict[str, float]":
-    """Size in GB per repo path, straight from the Hub so the totals are real.
+    """Size in GiB per repo path, straight from the Hub so the totals are real.
+
+    GiB, not decimal GB, because these numbers get compared against VRAM, and
+    nvidia-smi reports MiB. Mixing the two overstated every weight by 7.4% and
+    printed "~40 GB against 48 GB" with two different gigabytes in one line.
 
     Returns what it could look up; a network hiccup here should not stop a setup
     that is otherwise fine, so missing entries just read as 0.
@@ -263,7 +275,7 @@ def file_sizes(paths: "list[str]") -> "dict[str, float]":
     except (urllib.error.URLError, OSError, ValueError) as exc:
         say(f"could not read file sizes from the Hub ({exc}); continuing")
         return {}
-    by_path = {f["path"]: (f.get("size") or 0) / 1e9 for f in tree if f.get("type") == "file"}
+    by_path = {f["path"]: (f.get("size") or 0) / 2**30 for f in tree if f.get("type") == "file"}
     return {p: by_path[p] for p in paths if p in by_path}
 
 
@@ -273,6 +285,8 @@ def profile_files(profile: str, encoder: "str | None", ref2v: bool) -> "list[str
     paths = [conf["dit"], TEXT_ENCODERS[encoder or conf["encoder"]], conf["video_vae"], *COMMON_FILES]
     if conf["lora"]:
         paths.append(conf["lora"])
+    if conf.get("draft_lora"):
+        paths.append(conf["draft_lora"])
     if ref2v:
         paths += REF2V_FILES
     return paths
@@ -297,7 +311,7 @@ def download_models(paths: "list[str]") -> None:
         say(f"all {len(wanted)} model files already on disk")
         return
 
-    say(f"downloading {len(todo)}/{len(wanted)} model files ({free_disk_gb(ROOT):.0f} GB free)")
+    say(f"downloading {len(todo)}/{len(wanted)} model files ({free_disk_gib(ROOT):.0f} GiB free)")
     # Staged under models/ so the final move stays on one filesystem, and so an
     # interrupted download resumes from its own metadata on the next run.
     staging = COMFY_DIR / "models" / "_hf"
@@ -497,7 +511,7 @@ SPEED_FLAGS = ["--fast", "fp16_accumulation"]
 # -- H3's token counts at 768p x 362 frames are in that range.
 
 
-def vram_flags(vram_mb: int, peak_gb: float) -> "list[str]":
+def vram_flags(vram_mb: int, peak_gib: float) -> "list[str]":
     """Pick ComfyUI's memory mode from how much of the job fits on the card.
 
     Compared against the *peak resident* stage, not the download: the text
@@ -506,10 +520,10 @@ def vram_flags(vram_mb: int, peak_gb: float) -> "list[str]":
     a card big enough for it; forcing offload on one that is not is what keeps
     it running at all.
     """
-    vram_gb = vram_mb / 1024
-    if vram_gb >= peak_gb + 16:
+    vram_gib = vram_mb / 1024
+    if vram_gib >= peak_gib + 16:
         return ["--highvram"]
-    if vram_gb >= peak_gb * 0.6:
+    if vram_gib >= peak_gib * 0.6:
         return []  # ComfyUI's normal mode: load and evict as it goes
     return ["--lowvram"]
 
@@ -678,19 +692,19 @@ def main() -> None:
     gpu = gpu_info(allow_cpu=args.dry_run)
     cpu_only = gpu["name"] == "cpu"
     conf = PROFILES[args.profile]
-    say(f"GPU: {gpu['name']} (compute {gpu['compute_cap']}, {gpu['vram_mb'] / 1024:.0f} GB VRAM)")
+    say(f"GPU: {gpu['name']} (compute {gpu['compute_cap']}, {gpu['vram_mb'] / 1024:.0f} GiB VRAM)")
     say(f"profile '{args.profile}': {conf['note']}")
 
     paths = profile_files(args.profile, args.encoder, args.ref2v)
     sizes = file_sizes(paths)
-    weights_gb = sum(sizes.values())
+    weights_gib = sum(sizes.values())
     for path in paths:
-        say(f"  {sizes.get(path, 0):6.2f} GB  {Path(path).name}")
-    say(f"  {weights_gb:6.2f} GB  total")
+        say(f"  {sizes.get(path, 0):6.2f} GiB  {Path(path).name}")
+    say(f"  {weights_gib:6.2f} GiB  total")
 
-    have_gb = free_disk_gb(ROOT)
-    if not args.skip_models and have_gb < weights_gb + 5:
-        die(f"need ~{weights_gb + 5:.0f} GB free under {ROOT}, only {have_gb:.0f} GB available.")
+    have_gib = free_disk_gib(ROOT)
+    if not args.skip_models and have_gib < weights_gib + 5:
+        die(f"need ~{weights_gib + 5:.0f} GiB free under {ROOT}, only {have_gib:.0f} GiB available.")
 
     install_comfy(args.comfy_tag)
     if not args.skip_models:
@@ -698,18 +712,30 @@ def main() -> None:
 
     # Weights load in turn, so the floor is the biggest single stage, not the
     # download. Below that the card thrashes host RAM on every step.
-    encoder_gb = sizes.get(TEXT_ENCODERS[args.encoder or conf["encoder"]], 0)
-    peak_gb = max(encoder_gb, weights_gb - encoder_gb)
+    encoder_name = args.encoder or conf["encoder"]
+    encoder_gib = sizes.get(TEXT_ENCODERS[encoder_name], 0)
+    peak_gib = max(encoder_gib, weights_gib - encoder_gib)
 
     flags = args.comfy_arg
     if not cpu_only:
-        vram_gb = gpu["vram_mb"] / 1024
-        say(f"peak resident weights ~{peak_gb:.0f} GB against {vram_gb:.0f} GB of VRAM")
-        if vram_gb < peak_gb:
+        vram_gib = gpu["vram_mb"] / 1024
+        say(f"peak resident weights ~{peak_gib:.0f} GiB against {vram_gib:.0f} GiB of VRAM")
+        if vram_gib < peak_gib:
             say(f"WARNING: '{args.profile}' does not fit. It will run by offloading to host "
-                f"RAM, which is slow. A card with {peak_gb + 8:.0f} GB+ keeps it resident, "
+                f"RAM, which is slow. A card with {peak_gib + 8:.0f} GiB+ keeps it resident, "
                 "or use --profile balanced / fast.")
-        flags = vram_flags(gpu["vram_mb"], peak_gb) + flags
+        # The encoder is the single biggest stage and it loads alone, so a card
+        # with room for the bf16 one can have it for nothing but download time.
+        # It is worth offering: the one measurement anybody has published put a
+        # bf16 encoder at LPIPS 0.044 from the bf16 reference against 0.079 for
+        # a quantized one behind the same denoiser -- the encoder roughly
+        # doubled the drift. Prompt adherence is what it buys.
+        bf16_gib = sizes.get(TEXT_ENCODERS["bf16"], 0) or 48.0
+        if encoder_name != "bf16" and vram_gib >= bf16_gib + 4:
+            say(f"TIP: this card fits the bf16 text encoder ({bf16_gib:.0f} GiB). It reads the "
+                f"prompt, so its precision shows up as how well the shot matches. "
+                f"Re-run with --encoder bf16 to use it.")
+        flags = vram_flags(gpu["vram_mb"], peak_gib) + flags
         if conf.get("fast_flags"):
             flags = SPEED_FLAGS + flags
     if flags:
