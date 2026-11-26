@@ -38,6 +38,28 @@ non-compliant one, which is the opposite of the usual cost reasoning. Verify
 this against the licence text before committing either way; it is the single
 question worth a lawyer's hour.
 
+And the cost argument for self-hosting is weaker than it looks, because the API
+is cheaper than its own list price if you read MiniMax's pricing page properly.
+That page carries an "extended models" section: third-party deployments billed
+through MiniMax, on MiniMax's invoice. **H3-NC (Nunchux AI) is $0.03/s at 768P**
+against the official $0.08/s, so a 15-second clip is **$0.45**. apiyi.com's own
+docs quote the same $0.03/s for its open-weights deployment, 768P only, which is
+two independent sources agreeing. That is below most of the $0.30-1.30 range for
+renting a GPU yourself, with no territorial limit on the output and nothing to
+install.
+
+Two things to check before switching, both of which cost more than a 10% price
+gap. First, **failed-task billing**: H3 has a reported mid-clip blackout fault
+and a content filter, so rejected jobs happen. apiyi documents full automatic
+refunds; Novita and Segmind say failures are not billed; fal bills some 4xx;
+Atlas Cloud's own pages contradict each other and one of its blog posts
+describes a task charged $0.70 despite a broken reference image. MiniMax
+official, WaveSpeed, SiliconFlow and Replicate publish no policy at all.
+Second, **which resolution the cheap price actually buys**: Atlas Cloud
+advertises H3 "from $0.038/s" alongside text about 2K, but $0.038 matches
+exactly the 480P row for a RunningHub-backed route on MiniMax's own page. A
+cheap headline is usually a lower resolution, not a discount.
+
 ## The rest
 
 - **IV.1 — revenue.** Above about **US$20M annual revenue**, commercial use needs
