@@ -38,6 +38,23 @@ Weights load in turn, so what the card has to hold is the **biggest single stage
 | **download** | **64.21** |
 | **peak resident** (encoder alone, or everything else) | **38.93** |
 
+**Unpruned is not a free win.** ComfyUI issue #15426 (open) reports every 17th
+frame coming out ~30 brightness units darker — 17 is the video VAE's temporal
+chunk, so a 362-frame clip would flicker 21 times. The reporters saw it on the
+**full INT8 and full BF16** builds and *not* on the pruned INT8 one, and
+MiniMax-AI issue #85 says the same. Two causes are proposed: `encode_temporal`
+encoding each chunk independently, or a `.to(dtype)` cast on the time embedding
+in `comfy/ldm/minimax/model.py` (diffusers keeps it fp32); one commenter says
+removing that cast fixed it. Against that, a Chinese deployment guide reports
+the pruned build has weaker detail on people and photoreal shots. So it is a
+genuine trade: unpruned for detail, pruned to dodge the flicker.
+
+Rather than guess, the backend now **measures it**. Every finished job runs
+`app/qc.py`, which reads per-frame luma and warns when dark frames land on the
+17-frame grid, or when the clip comes back nearly black (the Blackwell bf16
+fault). The warning shows up in the job log and in `/api/jobs`, so a bad render
+is caught before it is used rather than after it is published.
+
 GiB throughout, matching what `nvidia-smi` reports. On a card with room for it,
 `--encoder bf16` swaps the 25.28 GiB encoder for the 47.97 GiB one: 86.90 GiB to
 download and a 47.97 GiB peak. The encoder is what reads the prompt, and the one
@@ -53,6 +70,28 @@ the drift. The script says so when the card fits it.
 | under 40 GiB | `quality` thrashes host RAM. Use `--profile balanced` (39 GiB down, 25 GiB peak) or `fast` (35 / 20). |
 
 The script measures this and warns before it starts.
+
+### Running it free
+
+**Modal's Starter plan includes $30 of compute a month**, which at $1.95/hr for
+a 48 GiB L40S is about **15 hours** — enough to render, not enough to work all
+day. Volumes are $0.09/GiB-month with the first TiB free, so the 64 GiB of
+weights costs nothing to keep between sessions. Don't start from scratch:
+[caru-ini/modal-comfyui](https://github.com/caru-ini/modal-comfyui) (55★, last
+pushed 2026-10-31) wraps ComfyUI in `modal.web_server(8000)`, so it serves the
+real UI **and** the HTTP API this backend talks to, with models pulled into a
+Volume by a `models.py` you edit. Two catches: Modal's billing doc says a
+payment method must be on file, and a cold start reloads 64 GiB from the Volume
+as billed seconds.
+
+A correction to an earlier version of this file: **Lightning AI is not the free
+answer.** Its pricing page offers "up to 30 credits to start" — one grant, not
+monthly — the billing FAQ says free credits "do not accumulate", and the page
+never states which GPUs the free plan may use. At the L40S rates it lists
+(inconsistently: $2.97, $3.54 and $4.21 per hour) 30 credits is about 8 hours
+*once*, if a 48 GiB card is even allowed. Its terms page wouldn't render, so
+whether the free plan permits a long-lived server and an outbound tunnel is
+unknown — and ComfyUI plus cloudflared is exactly that shape.
 
 ### What to actually rent
 
@@ -80,9 +119,28 @@ Prefer a region outside those four if the card is in stock there.
 Also on the machine:
 
 - **Linux.** The script shells out to `nvidia-smi` and fetches `cloudflared-linux-amd64`.
-- **PyTorch built for CUDA 13.0.** Comfy-Org's own note: prefer `int8_convrot`
-  "if you are able to use pytorch with cu130". Without it you fall back to
-  `fp8_scaled`, which is worse.
+- **PyTorch built for CUDA 13.0 — for speed, not to work at all.** Comfy-Org says
+  to prefer `int8_convrot` "if you are able to use pytorch with cu130", and
+  ComfyUI's `quant_ops.py` disables the comfy-kitchen CUDA backend when torch's
+  CUDA is below 13, logging that you need cu130 for the optimized path. But it
+  then falls back to **eager `torch._int_mm`**: the same int8 math on the same
+  weights, just slower. So cu130 buys speed (one measured 5090 run went from
+  13.5 to 7.4 s/step), and *not* having it does **not** force you down to
+  `fp8_scaled`. Driver must be r580+ for CUDA 13 either way.
+- **Any architecture from Turing up, but pick by format.** CUDA 13.0 dropped
+  Maxwell, Pascal and Volta; Ampere (sm_80/sm_86) is still supported, and
+  comfy-kitchen's prebuilt wheels ship an sm_80 cubin. Its int8 kernels gate at
+  sm≥7.5, and the rowwise quantizer at sm≥8.0, so an **A6000 or A100 clears
+  both**. That matters because **fp8 needs sm≥8.9 — Ampere has no fp8 hardware
+  at all**, which makes `int8_convrot` the *best* choice there rather than a
+  compromise. An RTX A6000 48 GiB at RunPod community prices (~$0.33/hr) is the
+  cheapest card that holds the full quality profile. Nobody has published an
+  H3-on-Ampere run, so smoke-test one clip before a long session.
+- **On Blackwell, do not load the plain bf16 DiT.** ComfyUI issue #15563 (open)
+  reports all-black frames from bf16 H3 checkpoints on an RTX PRO 6000, while
+  `int8_convrot` renders fine on the same card. The 4-step turbo LoRA merged
+  into a bf16 build goes black too. Use `int8_convrot` and keep bf16 for an
+  Ampere or Hopper card if you ever want a reference render.
 - **64 GB+ host RAM** — offload staging, and the download itself.
 - **100 GB+ free disk** for `quality` (67 GB of weights plus ComfyUI).
 - Outbound HTTPS, for Hugging Face and the cloudflared tunnel.
@@ -299,10 +357,33 @@ failure that matters most. Nobody has published a Vietnamese test either way.
 
 So for Vietnamese speech, don't ask H3 for it. Write the video silent and dub:
 
-1. **TTS** — [VieNeu-TTS v3 Turbo](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo)
-   (Apache-2.0, 48 kHz, 23 preset northern/central/southern voices, zero-shot
-   cloning from a 3–8 s sample). The only confirmed native-Vietnamese model with
-   open weights. Re-roll bad takes; it is cheap, unlike a re-render.
+1. **TTS.** There is one real head-to-head, [ViTTS-Bench](https://github.com/yoonjae26/vietnamese-tts)
+   — 50 sentences scored by PhoWhisper, one author, one reference voice, so read
+   it as indicative rather than settled:
+
+   | Model | WER | Tongue-twister WER | Speaker similarity | License |
+   |---|---:|---:|---:|---|
+   | IndexTTS-2 Vietnamese | **1.8%** | 12.2% | **0.741** | commercial use needs permission |
+   | F5-TTS-Vietnamese-1000h | 3.0% | 14.9% | 0.731 | CC-BY-NC-SA |
+   | **VieNeu-TTS v3 Turbo** | 3.3% | 18.9% | 0.656 | **Apache-2.0** |
+   | viXTTS | 9.2% | 41.9% | 0.638 | non-commercial |
+   | VietTTS | 12.0% | 41.9% | 0.728 | models CC-BY-NC |
+
+   **VieNeu v3 Turbo is the pick** — third on accuracy, but the only one that is
+   Apache-2.0 with no strings, runs in 0.9 GB, and has a ComfyUI node
+   (`comfy-vieneu`). It also has the only preset Northern/Central/Southern
+   voices. Known faults worth testing before you commit: issue #168 reports a
+   southern voice drifting Northern, "ch"/"tr" confusion (*chưởng* read as
+   *trưởng*), and some voices briefly reading in Thai; #173 reports pitch and
+   tone drifting between sentences when cloning long passages. The maintainer
+   says 3.6.2 fixed short sentences and code-switching.
+
+   If the licence allows it, `zalopay/vietnamese-tts` (F5-based, **CC-BY-4.0**,
+   so commercially usable) is the one to benchmark next — no published numbers.
+
+   **No model anywhere has a published tone-accuracy metric.** WER through
+   PhoWhisper is the only proxy, because a wrong tone usually decodes as a wrong
+   word. Render your real script through two or three of these and listen.
 2. **Video** — prompt the shot with no `<d>` tag at all, and add *"lips closed,
    nobody speaks"* so H3 doesn't invent mouth movement.
 3. **Lip-sync** — drive the mouth from the TTS track with
@@ -313,9 +394,21 @@ So for Vietnamese speech, don't ask H3 for it. Write the video silent and dub:
    `17n+5` frames at 24 fps nearest the audio length, then
    `ffmpeg -i v.mp4 -i line.wav -c:v copy -c:a aac -ar 48000 -shortest out.mp4`.
 
+**Do not expect Ref2VA to dub for you.** An audio reference there is a *voice
+timbre* reference: the model generates new speech in that voice, it does not
+replay your clip, so Vietnamese words and tones do not travel through it. HF
+discussion #64 also reports garbled speech — "a mysterious language" — in the
+silent stretches when the reference is longer than the line, with trimming the
+reference to the line's length as the workaround.
+
 Before committing to that pipeline, it is worth one 8-second test: give H3 a
-Vietnamese line and have a native speaker listen. If it passes, native audio is
-far simpler. The prediction is that it won't, but nobody has checked.
+Vietnamese line and have a native speaker listen. Make the line *diagnostic*:
+put all six tones in it, ideally as minimal pairs (`ma má mả mã mạ mà`), on a
+calm close-up with little motion — the one published non-English audit found
+tone flattening specifically on high-motion shots. If it passes, native audio is
+far simpler than this whole section. The prediction is that it won't, but after
+searching Vietnamese, Thai and Cantonese sources, the honest position is that
+**nobody has published a test either way**.
 
 ### The documented format
 

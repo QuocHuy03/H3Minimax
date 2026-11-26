@@ -39,7 +39,11 @@ from pathlib import Path
 # --------------------------------------------------------------------------- #
 # Constants
 # --------------------------------------------------------------------------- #
-COMFY_TAG = "v0.46.1"  # first tag shipping the MiniMax H3 nodes
+# Native H3 nodes landed back in 0.30.0; this pin is for what came after, and
+# the H3 fixes are spread across releases: 0.43.0 fixed H3 LoRAs, 0.44.0 added
+# the latent upscaler and context windows, 0.45.0 added H3-image. 0.31.0/0.31.1
+# are worth avoiding -- distorted audio was reported on both.
+COMFY_TAG = "v0.46.3"
 COMFY_REPO = "https://github.com/comfyanonymous/ComfyUI.git"
 HF_REPO = "Comfy-Org/MiniMax-H3"
 ROOT = Path(os.environ.get("H3_COLAB_ROOT", "/content"))

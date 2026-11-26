@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import comfy, config, model
+from . import comfy, config, model, qc
 
 _executor = ThreadPoolExecutor(max_workers=1)
 _lock = threading.Lock()
@@ -33,6 +33,7 @@ class Job:
     logs: List[str] = field(default_factory=list)
     error: Optional[str] = None
     output_file: Optional[str] = None  # basename under OUTPUT_DIR
+    quality_warning: Optional[str] = None  # set by qc.summary() after rendering
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -47,6 +48,7 @@ class Job:
             "error": self.error,
             "output_file": self.output_file,
             "video_url": f"/api/outputs/{self.output_file}" if self.output_file else None,
+            "quality_warning": self.quality_warning,
         }
 
 
@@ -90,10 +92,21 @@ def _run(job: Job) -> None:
             comfy.generate(mode=job.mode, draft=bool(p.get("draft")), **common)
         else:
             model.generate(**common)
+        # Look at what came out. A 17-frame brightness flicker or an all-black
+        # clip both finish "successfully" and are only noticed by whoever
+        # watches the result -- which is too late if it has been published.
+        try:
+            note = qc.summary(out_path)
+        except Exception as exc:  # noqa: BLE001 - QC must never fail a good render
+            note = None
+            _log(job, f"(output check skipped: {exc})")
         with _lock:
             job.output_file = out_name
             job.status = "done"
             job.finished_at = time.time()
+            job.quality_warning = note
+        if note:
+            _log(job, "CHECK: " + note)
         _log(job, "Job finished OK.")
     except Exception as exc:  # noqa: BLE001 - surface everything to the UI
         with _lock:
