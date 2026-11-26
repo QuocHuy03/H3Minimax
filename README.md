@@ -124,7 +124,12 @@ to override any of it by hand.
 - **`H3_MOCK=1`** renders a placeholder clip with no model at all, to smoke-test the UI.
 
 ## Notes
-- Check MiniMax-H3's community license before self-hosting in your region.
+- **Read [LICENSE-NOTES.md](LICENSE-NOTES.md) before commercial use.** H3 is
+  open-weight, not open-source, and the licence reportedly restricts not just
+  where you may run the weights but **where the finished video may be shown** —
+  not the US, EU, UK or South Korea. The hosted API reportedly carries no such
+  limit, so a global audience can make the API the compliant route and
+  self-hosting the wrong one. That inverts the usual cost argument.
 - Generation is serialized (one GPU); jobs queue behind each other.
 - Job history is in memory — it resets when the backend restarts (mp4s stay on disk in
   `backend\outputs`).
