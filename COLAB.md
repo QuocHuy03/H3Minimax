@@ -115,7 +115,7 @@ H3_COLAB_ROOT=/workspace python h3_colab_setup.py --no-tunnel --profile quality
 
 ```powershell
 # on your machine, using the public address Novita maps to port 8189
-cd E:\H3Minimaxackend
+cd E:\H3Minimax\backend
 .\setup-colab.ps1 -Url https://<novita-host>:<mapped-port> -Token <token>
 ```
 
