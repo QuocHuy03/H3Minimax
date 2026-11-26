@@ -58,6 +58,27 @@ question worth a lawyer's hour.
   acting against that clause, so its key can be revoked, and your access dies
   with it.
 
+## MiniMax H3-Image is a different model with a different licence
+
+Easy to conflate, so: **MiniMax-H3** (video, this repo) and **MiniMax-H3-Image**
+are separate releases with separate licences, and the numbers differ.
+
+| | H3 (video) | H3-Image |
+|---|---|---|
+| Revenue threshold needing written authorisation | ~US$20M | **~US$1M** |
+| Territorial exclusion on outputs | US / EU / UK / KR | same |
+| Attribution string | "MiniMax H3" | **"MiniMax-H3-Image"** |
+
+The image model's licence also reportedly requires written authorisation if you
+offer a **hosted service to third parties** at any revenue. So a public image
+tool built on it needs permission regardless of size.
+
+H3-Image is worth knowing about on its own merits: 33.1B DiT plus the same
+Qwen3-VL-32B encoder, **native 16 MP** (about 4096x4096), 6 steps, euler/simple,
+CFG 1, supported in ComfyUI from 0.45.0. On Artificial Analysis it scores 1066
+Elo, the best open-weight image model that is not research-only — but still 109
+Elo behind Nano Banana 2.1, which is roughly a 65/35 preference loss.
+
 ## Derivatives and community builds
 
 The quantized and pruned builds (Comfy-Org, Kijai, RunningHub mirrors) inherit
