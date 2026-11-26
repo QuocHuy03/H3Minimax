@@ -10,7 +10,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from . import comfy, config, jobs, model
+from . import chain, comfy, config, jobs, model
 
 app = FastAPI(title="MiniMax-H3 Video UI", version="1.0.0")
 
@@ -38,6 +38,9 @@ def get_config():
         "fps": config.FPS,
         "min_frames": config.MIN_FRAMES,
         "max_frames": config.MAX_FRAMES,
+        # The join vocabulary, so the UI lists what the backend actually knows.
+        "transitions": chain.listing(),
+        "default_transition": chain.DEFAULT_TRANSITION,
     }
     if config.BACKEND == "comfy":
         info["comfy_url"] = config.COMFY_URL
@@ -85,6 +88,14 @@ async def generate(
     seed: Optional[int] = Form(None),
     width: Optional[int] = Form(None),
     height: Optional[int] = Form(None),
+    # Continue a finished job: its last frame becomes this clip's first frame, so
+    # the two meet on a shared image instead of being cut together as strangers.
+    continue_from: Optional[str] = Form(None),
+    # The join this clip comes out of, and the one it leads into. See chain.py --
+    # a transition prompted on only one side of a join does not exist.
+    transition_in: Optional[str] = Form(None),
+    transition_out: Optional[str] = Form(None),
+
     image: Optional[UploadFile] = File(None),
     last_image: Optional[UploadFile] = File(None),
 ):
@@ -92,19 +103,49 @@ async def generate(
         raise HTTPException(400, "mode must be 't2v' or 'i2v'")
     if not prompt.strip():
         raise HTTPException(400, "prompt is required")
-    if mode == "i2v" and image is None and last_image is None:
+
+    # Resolve the continuation before the i2v check, because it is what supplies
+    # the first frame in that case.
+    carried_frame: Optional[str] = None
+    if continue_from:
+        parent = jobs.get(continue_from)
+        if parent is None:
+            raise HTTPException(404, f"continue_from: no job {continue_from}")
+        if parent.status != "done" or not parent.output_file:
+            raise HTTPException(
+                400,
+                f"continue_from: job {continue_from} is '{parent.status}', "
+                "so it has no last frame to carry",
+            )
+        src = config.OUTPUT_DIR / parent.output_file
+        try:
+            carried_frame = str(chain.last_frame(src, config.UPLOAD_DIR))
+        except Exception as exc:  # noqa: BLE001 - a bad chain must say so, not guess
+            raise HTTPException(500, f"could not read the last frame of {src.name}: {exc}")
+        mode = "i2v"
+
+    if mode == "i2v" and image is None and last_image is None and carried_frame is None:
         raise HTTPException(400, "image-to-video needs a first and/or last frame")
 
     params = {
-        "prompt": prompt.strip(),
+        "prompt": chain.apply(prompt, tail_of=transition_out, head_of=transition_in),
         "num_frames": model.snap_num_frames(num_frames),
         "num_inference_steps": max(1, min(100, int(num_inference_steps))),
         "seed": int(seed) if seed is not None else None,
         "width": int(width) if width else None,
         "height": int(height) if height else None,
-        "image_path": _save_upload(image) if (mode == "i2v" and image) else None,
+        # A carried frame wins over an upload: asking to continue a clip is a
+        # statement about which image frame one is.
+        "image_path": carried_frame
+        or (_save_upload(image) if (mode == "i2v" and image) else None),
         "last_image_path": _save_upload(last_image) if (mode == "i2v" and last_image) else None,
         "draft": bool(draft),
+        # Kept so the UI can show the chain and the user can see what the
+        # transition actually added to their words.
+        "prompt_written": prompt.strip(),
+        "continue_from": continue_from,
+        "transition_in": transition_in,
+        "transition_out": transition_out,
     }
 
     job = jobs.submit(mode, params)
