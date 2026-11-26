@@ -108,9 +108,39 @@ Sage off (the script already does). If you hit any of that, **H100 PCIe communit
 (~$1.99/hr)** is the boring, well-tested answer; **A100 80G (~$1.19/hr)** is
 cheaper and slower.
 
-Rough cost: a 15 s clip at 1344x768 and 30 steps lands around **$0.60-1.10**,
-extrapolated from a measured H200 run at lower resolution -- nobody has published
-a 15 s / high-res / full-model benchmark, so treat it as an estimate, not a quote.
+### How long it actually takes
+
+Measured s/step at 1344x768 x 362 frames (15.08 s of video), and what 30 s of
+video costs as two such passes:
+
+| GPU | s/step | 30 s @ 8 steps | 30 s @ 30 steps | $ @ 30 steps | Source |
+|---|---:|---:|---:|---:|---|
+| B200 (fp8) | 6.3 | 5 min | 9 min | $1.22 | measured |
+| H200 | ~19 | 8 min | 22 min | $1.31 | inferred from a 4x H200 run |
+| **RTX PRO 6000 96 GiB** | **21.5** | 9 min | **24 min** | **$0.69** | measured |
+| RTX 5090 (NVFP4) | ~30 | 11 min | 33 min | $0.38 | measured, with caveats |
+| RTX 5090 (int8/bf16) | ~42 | 14 min | 45 min | $0.52 | inferred |
+| RTX 4090 | ~45 | 15 min | 48 min | $0.27 | measured 59 s/step on GGUF |
+
+**A6000, L40S, A100 and H100 have no published H3 measurement at all.** An
+earlier version of this file recommended an A6000 at $0.33/hr as the cheapest
+card that runs the quality profile; that was an extrapolation from memory
+bandwidth presented as if it were known. It may still be true — the architecture
+argument for int8 on Ampere holds — but nobody has timed it.
+
+Time is **linear in steps plus a fixed cost**, which is what you would expect at
+CFG 1 with no doubled passes. Fitting the one clean sweep (an H200 at 864x480 x
+124 frames: 43.6 s at 20 steps, 20.5 s at 8, 13.0 s at 4) gives **1.875 s/step +
+5.5 s**, which predicts 43.0 s at 20 steps against the 43.6 s measured. That
+fixed term is why a 4-step LoRA buys 3.3x rather than 5x.
+
+Frame count scales with an exponent near **1.3**, so 362 frames costs about 4x
+per step what 124 does, not 2.9x.
+
+One operational trap: on a 4090 at 345 frames, one tester had **6 of 7 runs
+stall 3-17x slower** than the healthy 59 s/step, while 328 frames stayed stable.
+That is a memory/offload cliff, and it means one successful run near the VRAM
+limit does not prove the setup works.
 
 One more consideration, not legal advice: the H3 community license excludes the
 US, EU, UK and South Korea, and a rented GPU sits in a datacenter somewhere.
