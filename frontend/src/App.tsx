@@ -254,13 +254,30 @@ export default function App() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="fast">Fast · 544</SelectItem>
-                      <SelectItem value="native">Native · 768</SelectItem>
+                      <SelectItem value="fast">Draft · 544 short edge</SelectItem>
+                      <SelectItem value="native">Native · 768 short edge</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground">Canvas {w} x {h} px</p>
+              <p className="text-xs text-muted-foreground">
+                Canvas {w} x {h} px ({((w * h) / 1e6).toFixed(2)} MP)
+              </p>
+              {/* The saving is smaller than it looks and the cost lands on
+                  faces. Measured: a 544 short edge runs at roughly 0.40-0.55x
+                  the time, not the ~2.3x-per-step figure that gets repeated.
+                  And at 864x480 one tester got clean faces on a close-up and
+                  unusable ones on a wide shot of the same scene -- what matters
+                  is how many pixels the face gets, not the frame. Upscaling
+                  afterwards did not recover them. */}
+              {quality === "fast" && (
+                <p className="text-xs text-amber-600 dark:text-amber-500">
+                  Saves roughly half the time, but faces suffer below ~1 MP on
+                  anything wider than a close-up, and upscaling does not bring
+                  them back. For a wide shot, reframe closer rather than drop
+                  resolution.
+                </p>
+              )}
 
               {cfg?.has_draft && (
                 <div className="space-y-2">

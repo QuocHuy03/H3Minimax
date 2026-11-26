@@ -286,6 +286,34 @@ the usual reason a balance drops fast.
 
 ---
 
+### Don't buy speed with resolution
+
+It is the obvious lever and it is the worst one. Two measurements say so.
+
+A tester rendered the same scene at 864x480 on a 5090: the **close-up came out
+clean and the wide shot came out mush**, and upscaling afterwards did not bring
+the faces back. What matters is not the frame's resolution but **how many pixels
+the face gets** — a face filling 10% of frame height is 48 px tall at a 480
+short edge and 77 px at 768. The Comfy-Org thread on this converges on ~1.0 MP
+as the floor for anything wider than a close-up.
+
+So reframe instead. A close-up at 544 beats a wide shot at 544 followed by an
+upscale, and it beats paying for 768p on a shot that didn't need it.
+
+And **render-low-then-upscale is not the shortcut it sounds like**: nobody has
+published a controlled comparison of it against a native 768p render; the H3
+latent upscaler only resizes the latent and adds no detail, so it needs a second
+sampling pass; and one measured hybrid run came in at 40.3 s against 51.5 s
+native for a 5 s clip — an 11 s gap its own author called too small to matter
+next to ~4 s of run-to-run jitter. Open-H3-Regenerate-2K-IC does accept 384/512/
+576p drafts via `--lq`, but that path outputs **768p, not 2K**.
+
+One footnote on limits: the documented native-area ceiling is 1,032,192 px, so
+1344x768 (0.98 MP) is inside it and 1376x768 is 2.4% over. Nothing enforces it —
+ComfyUI has accepted a 1920x1088 graph, twice the native area, without a warning
+— but someone reported badly distorted faces at exactly 1376x768, so stay at or
+below 1344x768.
+
 ## Draft, then final — on the same weights
 
 `quality` installs the 8-step turbo LoRA even though the final graph doesn't use
@@ -316,7 +344,8 @@ polls. Every lever is on the ComfyUI side, and they multiply:
 | **Steps** | 30 → 8 → 4 is **4–8× fewer forward passes**. Biggest lever by far. | the draft pass, or `--profile` |
 | No CFG | halves the passes *per* step | built in — the checkpoint samples at CFG 1 |
 | **DiT size** | less weight moved per step | `fast` 14.89 GiB vs `quality` 31.70 GiB |
-| **Resolution** | the 544 short edge is ~2.3× faster per step than 768 | "Quality: Fast" in the UI |
+| **Resolution** | a 544 short edge runs at **0.40–0.55×** the time — not the ~2.3×-per-step figure that gets repeated | "Draft · 544" in the UI, but read the warning below |
+| **Duration** | **superlinear**: 124 → 362 frames measured 5.6× the time for 2.9× the frames (exponent ≈1.6), because attention is quadratic in tokens and 15 s at 768p is ~91.7k of them | nothing to set; it is why a 15 s clip costs more than three 5 s ones |
 | **Offload** | staying inside VRAM is far faster than spilling to host RAM | set automatically from detected VRAM |
 | Frame count | linear in render time | the duration slider |
 
