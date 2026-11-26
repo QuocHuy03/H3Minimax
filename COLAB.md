@@ -93,6 +93,63 @@ never states which GPUs the free plan may use. At the L40S rates it lists
 whether the free plan permits a long-lived server and an outbound tunnel is
 unknown — and ComfyUI plus cloudflared is exactly that shape.
 
+### Running it on Novita
+
+Novita is a straightforward fit, and in one way better than Colab: you can
+**expose an HTTP port on a running instance**, so there is no tunnel at all.
+Run the installer with `--no-tunnel`, expose the proxy port, and point the
+backend at the address Novita gives you.
+
+The architecture already matches that. ComfyUI binds `127.0.0.1:8188` and stays
+private; only the token proxy listens on `0.0.0.0:8189`. **Expose 8189, never
+8188** — ComfyUI has no authentication of its own, and an open 8188 is an open
+shell on your GPU for anyone who finds it. Novita's port range is 1–65535 with
+2222/2223/2224 reserved and a limit of 10 exposed ports per template.
+
+```bash
+# on the Novita GPU instance
+pip install -q huggingface_hub
+H3_COLAB_ROOT=/workspace python h3_colab_setup.py --no-tunnel --profile quality
+# -> READY / COMFY_PORT=8189 / COMFY_TOKEN=...
+```
+
+```powershell
+# on your machine, using the public address Novita maps to port 8189
+cd E:\H3Minimaxackend
+.\setup-colab.ps1 -Url https://<novita-host>:<mapped-port> -Token <token>
+```
+
+**Pick the GPU by the peak, not the price.** An RTX 5090 is 32 GiB and the
+quality profile peaks at 38.93 GiB, so it does not fit — it runs by offloading
+to host RAM, which is the slow path. On a 5090 use `--profile balanced` (24.53
+GiB peak), which fits with room to spare. For the quality profile rent something
+with 48 GiB or more.
+
+Rough current rates, from third-party trackers rather than Novita's own page, so
+check before you commit: RTX 5090 around **$0.365/hr spot** and $0.56–0.73
+on-demand; H100 SXM around **$3.39/hr**. Sources disagree on H100 availability
+on the self-serve page.
+
+**Download the weights on a CPU instance first.** Novita has a separate
+create-CPU-instance API and `networkStorages` that mounts by storage id and
+mount point. Pulling 64 GiB takes 11–22 minutes, and there is no reason to pay
+GPU rates for it. Download once onto network storage, then mount that storage on
+the GPU instance. Volume disk size can be increased on a running instance but
+**not decreased**, so size it right the first time.
+
+Two things to check after the instance boots, because nothing in Novita's docs
+answers them:
+
+```bash
+nvidia-smi                                    # driver must be r580+ for CUDA 13
+python -c "import torch; print(torch.version.cuda)"
+```
+
+If torch is not a cu130 build, `int8_convrot` still works — it falls back to
+eager `torch._int_mm`, same math, slower — so this is a speed check, not a
+blocker. No Novita ComfyUI template or CUDA 13 image is documented, so assume
+you are installing into a plain PyTorch image.
+
 ### What to actually rent
 
 **RunPod Community, RTX PRO 6000 (96 GB), ~$1.69/hr**, with a **network volume**
@@ -396,10 +453,14 @@ setup script prints the `tpl2api` line that matches the profile it installed.
 - **Resolution**: 768 short edge — `1344×768` landscape, `768×1344` portrait. The
   H3 node *stretches* its input image, so **crop your image to that aspect ratio
   before uploading** or the result is visibly squashed.
-- **Steps**: 8, with the 8-step turbo LoRA (`res_multistep` sampler). `tpl2api`
-  wires this up; pass `--no-turbo` for the template's slower 20-step path.
-- **No negative prompt, no CFG** — the checkpoint is guidance-distilled.
-- 2K output needs the separate H3-Regenerate-2K step, which is not part of this repo.
+- **Steps**: 30 on the base model by default (`res_multistep` + `simple`), or 8
+  with the turbo LoRA on the draft graph. `tpl2api --profile <name>` wires
+  whichever matches the weights that were installed.
+- **No negative prompt, no CFG** — the checkpoint samples at CFG 1.
+- 2K: MiniMax's own H3-Regenerate-2K is API-only, but NVIDIA's
+  **Open-H3-Regenerate-2K-IC** has open weights and runs on core ComfyUI nodes
+  (≥0.46). It is a second workflow fed by the finished mp4, built on the
+  **Ref2VA** DiT with three LoRAs stacked, and it is not wired into this repo yet.
 
 ## Writing prompts for H3
 

@@ -758,26 +758,36 @@ def main() -> None:
         tunnel_target = args.proxy_port
     write_state(token=token, proxy_pid=proxy_pid)
 
-    public_url = f"http://127.0.0.1:{tunnel_target}"
     tunnel_pid = -1
+    public_url = None
     if not args.no_tunnel:
         public_url, tunnel_pid = start_tunnel(tunnel_target)
-    write_state(tunnel_pid=tunnel_pid, url=public_url)
+    write_state(tunnel_pid=tunnel_pid, url=public_url or "")
 
     print("", flush=True)
     print("READY", flush=True)
-    print(f"COMFY_URL={public_url}", flush=True)
+    if public_url:
+        print(f"COMFY_URL={public_url}", flush=True)
+    else:
+        # No tunnel: the proxy is listening on 0.0.0.0, so whatever public
+        # address the host maps to this port is the URL. Printing
+        # http://127.0.0.1:PORT here would be worse than printing nothing --
+        # it looks like an answer and is useless from another machine.
+        print(f"COMFY_PORT={tunnel_target}", flush=True)
+        print("COMFY_URL=<the public address your provider maps to that port>", flush=True)
     print(f"COMFY_TOKEN={token}", flush=True)
     print(f"GPU={gpu['name']}  PROFILE={args.profile}  STEPS={conf['steps']}", flush=True)
-    print(f"LORA={Path(conf['lora']).name if conf['lora'] else '(none, 50-step base)'}", flush=True)
+    print(f"LORA={Path(conf['lora']).name if conf['lora'] else '(none, base model)'}", flush=True)
     print(f"SETUP_SECONDS={int(time.time() - t0)}", flush=True)
-    if token:
+    if token and public_url:
         print(f"BROWSER_UI={public_url}/?token={token}", flush=True)
     print("", flush=True)
-    lora_arg = f" --lora {Path(conf['lora']).name}" if conf["lora"] else " --no-turbo"
     say("Put COMFY_URL and COMFY_TOKEN in backend/.env, then:")
-    say(f"  python -m app.tpl2api t2v i2v --steps {conf['steps']}{lora_arg}")
-    say("Remember to release the VM when you are done, or it keeps billing.")
+    say(f"  python -m app.tpl2api t2v i2v --profile {args.profile}")
+    if not public_url:
+        say(f"ComfyUI is private on 127.0.0.1:{args.port}; only the token proxy on "
+            f"{tunnel_target} listens on 0.0.0.0. Expose {tunnel_target}, not {args.port}.")
+    say("Remember to release the machine when you are done, or it keeps billing.")
 
 
 if __name__ == "__main__":
