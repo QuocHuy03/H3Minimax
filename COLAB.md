@@ -491,11 +491,10 @@ tensor cores, no TF32, no `cp.async`, INT8 only at `m8n8k16`, 64 KiB of shared
 memory per block. The published 3060 12GB runs look better than it should
 manage. There is still a way to win, and it is not about the chip.
 
-### 1. Fit the whole stack on the card. This is the whole game.
+### 1. Fit the whole stack on the card
 
-Community 3060 runs are fast *despite* 12 GiB because ComfyUI streams weights
-from host RAM every step. Remove the streaming and the card stops waiting. A
-GGUF stack makes that possible at 16 GiB and **impossible at 12 GiB**:
+A GGUF stack fits at 16 GiB and **does not fit at 12 GiB**, so this is the one
+advantage the card has over the 3060 by construction:
 
 | Component | File | GiB |
 |---|---|---|
@@ -508,9 +507,16 @@ GGUF stack makes that possible at 16 GiB and **impossible at 12 GiB**:
 | **Download** | | **27.42** |
 
 15.08 GiB against a 16 GiB card: **resident, no offload**. The same stack on a
-3060's 12 GiB does not fit, so that card keeps streaming. That is a structural
-advantage, not a marginal one — and the download is 7 GiB *smaller* than
-`fast`.
+3060's 12 GiB does not fit. The download is also 7 GiB *smaller* than `fast`.
+
+**How much that is worth is not measured, and the arithmetic argues against
+the obvious story.** Streaming 10-15 GiB across PCIe 4.0 at a realistic
+25 GB/s is roughly 0.6 s per step, against steps that take 60-250 s — under 2%.
+So residency alone is not where a 2-4x would come from. What it buys that is
+real: VRAM left over for activations, which is what stops the thrash that the
+community reports describe (a 12 GiB card with 16 GB of system RAM freezes;
+with 32 GB it finishes). Treat this as the fix that lets the larger canvases
+run at all, not as the fix that makes them fast.
 
 Swap the int8 VAE for fp16 and the peak goes to 17.31 GiB, which does not fit.
 Drop to `Q3_K` (8.16 GiB) for 12.60 GiB peak and real headroom for activations.
