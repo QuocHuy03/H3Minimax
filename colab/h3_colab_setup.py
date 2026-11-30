@@ -115,6 +115,19 @@ PROFILES = {
 }
 # Needed by every profile.
 COMMON_FILES = ["vae/minimax_h3_audio_vae_fp32.safetensors"]
+# Fun ControlNet Union, added with --control: pose, depth or edge frames steer
+# the motion instead of a prompt describing it. 2.3 GB, so it stacks onto any
+# profile cheaply. The repo path's first segment is model_patches, which is
+# exactly the ComfyUI folder ModelPatchLoader reads, so nothing special is
+# needed to place it.
+#
+# This is the non-"2.0" file on purpose: it is the one Comfy-Org's published
+# template and the ComfyUI docs wire up. A larger 2.0 variant exists in the same
+# folder but has no documented graph, and the loader builds the patch from the
+# file's own metadata, so it is not a drop-in swap.
+CONTROL_FILES = [
+    "model_patches/minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+]
 # Reference/voice-sample mode, added with --ref2v.
 REF2V_FILES = [
     "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
@@ -283,7 +296,9 @@ def file_sizes(paths: "list[str]") -> "dict[str, float]":
     return {p: by_path[p] for p in paths if p in by_path}
 
 
-def profile_files(profile: str, encoder: "str | None", ref2v: bool) -> "list[str]":
+def profile_files(
+    profile: str, encoder: "str | None", ref2v: bool, control: bool = False
+) -> "list[str]":
     """Repo paths this profile needs, in download order."""
     conf = PROFILES[profile]
     paths = [conf["dit"], TEXT_ENCODERS[encoder or conf["encoder"]], conf["video_vae"], *COMMON_FILES]
@@ -293,6 +308,8 @@ def profile_files(profile: str, encoder: "str | None", ref2v: bool) -> "list[str
         paths.append(conf["draft_lora"])
     if ref2v:
         paths += REF2V_FILES
+    if control:
+        paths += CONTROL_FILES
     return paths
 
 
@@ -660,6 +677,9 @@ def main() -> None:
                     help="; ".join(f"{k}: {v['note']}" for k, v in PROFILES.items()))
     ap.add_argument("--ref2v", action="store_true",
                     help="also fetch the reference/voice-sample model (~+23 GB)")
+    ap.add_argument("--control", action="store_true",
+                    help="also fetch the Fun ControlNet Union patch (~+2.3 GB) so "
+                         "pose/depth/edge frames can steer the motion")
     ap.add_argument("--comfy-arg", action="append", default=[], metavar="FLAG",
                     help="extra flag for ComfyUI, repeatable (e.g. --comfy-arg --use-sage-attention)")
     ap.add_argument("--comfy-tag", default=COMFY_TAG, help=f"ComfyUI tag to install (default {COMFY_TAG})")
@@ -699,7 +719,7 @@ def main() -> None:
     say(f"GPU: {gpu['name']} (compute {gpu['compute_cap']}, {gpu['vram_mb'] / 1024:.0f} GiB VRAM)")
     say(f"profile '{args.profile}': {conf['note']}")
 
-    paths = profile_files(args.profile, args.encoder, args.ref2v)
+    paths = profile_files(args.profile, args.encoder, args.ref2v, args.control)
     sizes = file_sizes(paths)
     weights_gib = sum(sizes.values())
     for path in paths:
@@ -783,7 +803,10 @@ def main() -> None:
         print(f"BROWSER_UI={public_url}/?token={token}", flush=True)
     print("", flush=True)
     say("Put COMFY_URL and COMFY_TOKEN in backend/.env, then:")
-    say(f"  python -m app.tpl2api t2v i2v --profile {args.profile}")
+    say(
+        f"  python -m app.tpl2api t2v i2v --profile {args.profile}"
+        + (" --control" if args.control else "")
+    )
     if not public_url:
         say(f"ComfyUI is private on 127.0.0.1:{args.port}; only the token proxy on "
             f"{tunnel_target} listens on 0.0.0.0. Expose {tunnel_target}, not {args.port}.")

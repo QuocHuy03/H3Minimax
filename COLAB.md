@@ -421,6 +421,44 @@ included — a result you can't reproduce isn't worth much.
 Comfy's own H3 docs give the same advice from the other direction: turn Turbo
 off for final renders.
 
+## Steering the motion instead of describing it
+
+Prompt words are a weak handle on camera movement. The Fun ControlNet Union
+patch gives a real one: you hand it a **pose skeleton, depth map or edge map**
+per frame and the model follows it.
+
+```bash
+python h3_colab_setup.py --profile quality --control     # +2.3 GiB
+python -m app.tpl2api t2v i2v --profile quality --control
+```
+
+Then upload the control frames in the **Control frames** field. Three things
+decide whether this works:
+
+- **It wants preprocessed frames, not footage.** The docs are explicit that the
+  skeleton sequence is the control video, not the RGB it came from. Feed raw
+  video and you are asking the model to copy a picture of a person, not a pose.
+  Canny comes from ComfyUI's Detect Edges; depth from Depth Anything 3 or MoGe;
+  pose from an SDPose extractor.
+- **One frame is legal** and holds for the whole clip, which is a cheap way to
+  lock composition without constraining motion. A shorter control clip holds
+  its last frame; a longer one is cut from the start.
+- **Strength 1.0 is strongest.** `--control-strength 0.6` loosens it when the
+  control is fighting the prompt. `start_percent`/`end_percent` restrict it to
+  part of the denoising run, which is how you get a controlled opening that
+  then moves freely.
+
+It patches the MODEL exactly like a LoRA, so it stacks onto any profile. The
+graph is built from Comfy-Org's own published template, and `validate()` refuses
+to write a workflow if `ModelPatchLoader` or `MiniMaxH3FunControlNetApply` is
+absent — ComfyUI **0.35.0+** is required (0.38.0+ for the undocumented "2.0"
+patch variant, which is **not** what this wires).
+
+This is also the honest answer to dull cuts. [`chain.py`](backend/app/chain.py)
+hides a join inside prompted motion; a control sequence *is* the motion, so the
+two work together: pick the join in **Ends on**, and give the outgoing clip a
+control sequence that actually performs it.
+
 ## Where the speed actually comes from
 
 Nothing in this repo's Python affects render time — `comfy.py` queues a job and

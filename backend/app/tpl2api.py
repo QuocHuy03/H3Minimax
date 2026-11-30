@@ -122,6 +122,35 @@ PROFILES = {
 }
 DEFAULT_PROFILE = "quality"
 
+# The Fun ControlNet Union model patch: pose, depth or edge control over the
+# motion, instead of describing the motion in words and hoping. It is an add-on
+# rather than a profile, because it stacks onto any of them -- so it is kept out
+# of PROFILES, whose keys are checked field-for-field against the colab script.
+#
+# Node and field names below are from Comfy-Org's own published template
+# (templates/video_minimax_h3_fun_controlnet_union.json), not from guesswork:
+# ModelPatchLoader takes `name` and returns MODEL_PATCH, and
+# MiniMaxH3FunControlNetApply takes model/model_patch/vae plus an optional
+# control_video IMAGE and returns a patched MODEL, which is what the scheduler
+# and the guider then read.
+CONTROLNET = {
+    # The file the docs and that template actually use. A bigger "2.0" variant
+    # sits in the same repo folder, but ships with no documented graph, and
+    # ModelPatchLoader builds the patch from the file's own metadata keys -- so
+    # the undocumented one is not a drop-in and is not wired here.
+    "patch": "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+    "loader": "ModelPatchLoader",
+    "apply": "MiniMaxH3FunControlNetApply",
+    # The template's own widget values.
+    "strength": 1.0,
+    "start_percent": 0.0,
+    "end_percent": 1.0,
+    # Needs ComfyUI 0.35.0+ (the 2.0 patch needs 0.38.0+). COMFY_TAG in the
+    # colab script is well past both, and validate() fails loudly on an older
+    # install rather than queueing a graph it cannot run.
+    "min_comfyui": "0.35.0",
+}
+
 
 # Nodes whose output is a constant we can compute here, so the graph that reaches
 # ComfyUI has plain numbers where the editor had helper wiring.
@@ -686,6 +715,111 @@ def _bypass(graph: Dict[str, Any], nid: str, passthrough: str) -> None:
                     node["inputs"][field] = upstream
 
 
+def add_controlnet(
+    graph: Dict[str, Any],
+    object_info: Dict[str, Any],
+    *,
+    patch: Optional[str] = None,
+    strength: Optional[float] = None,
+    start_percent: Optional[float] = None,
+    end_percent: Optional[float] = None,
+) -> List[str]:
+    """Splice the Fun ControlNet patch into the graph's MODEL edge.
+
+    The patch behaves like a LoRA: it takes a MODEL and returns a MODEL, and
+    everything that sampled the bare model samples the patched one instead. So
+    the surgery is to find whatever currently feeds ``BasicGuider.model``, put
+    the apply node in front of it, and move every other ``model`` consumer of
+    that same edge onto the apply node's output.
+
+    A ``LoadImage`` is added for ``control_video``, because that input is where
+    the control actually enters. It wants *preprocessed* frames -- a pose
+    skeleton, a depth map, an edge map -- not raw footage: the docs are explicit
+    that the skeleton sequence is the control video, not the RGB it came from.
+    A single frame is legal and holds for the whole clip, which is a cheap way
+    to lock composition; a shorter control clip holds its last frame and a
+    longer one is cut from the start.
+    """
+    notes: List[str] = []
+    loader_cls = CONTROLNET["loader"]
+    apply_cls = CONTROLNET["apply"]
+
+    for cls in (loader_cls, apply_cls):
+        if cls not in object_info:
+            raise ConvertError(
+                f"node class '{cls}' is not installed on this ComfyUI, so the Fun "
+                f"ControlNet cannot be wired. It needs ComfyUI "
+                f"{CONTROLNET['min_comfyui']} or newer."
+            )
+
+    guiders = _find_by_class(graph, "BasicGuider")
+    if not guiders:
+        raise ConvertError("no BasicGuider in the graph, so there is no MODEL edge to patch")
+    model_src = graph[guiders[0]]["inputs"].get("model")
+    if not isinstance(model_src, list):
+        raise ConvertError(
+            "BasicGuider.model is a literal, not a link; cannot find the model to patch"
+        )
+
+    # The patch encodes the control frames with the *video* VAE. The audio VAE
+    # is matched out by name rather than by node order, same as apply_profile.
+    vae_src = None
+    for nid in _find_by_class(graph, "VAELoader"):
+        if "audio" in str(graph[nid]["inputs"].get("vae_name", "")):
+            continue
+        vae_src = [nid, 0]
+        break
+    if vae_src is None:
+        raise ConvertError("no video VAELoader found to encode the control frames")
+
+    loader_id = "control:patch_loader"
+    image_id = "control:control_video"
+    apply_id = "control:apply"
+
+    graph[loader_id] = {
+        "class_type": loader_cls,
+        "inputs": {"name": patch or CONTROLNET["patch"]},
+        "_meta": {"title": "Load Fun ControlNet patch (added by tpl2api)"},
+    }
+    graph[image_id] = {
+        "class_type": "LoadImage",
+        "inputs": {"image": "example.png"},
+        "_meta": {"title": "Control frames (added by tpl2api)"},
+    }
+    graph[apply_id] = {
+        "class_type": apply_cls,
+        "inputs": {
+            "model": model_src,
+            "model_patch": [loader_id, 0],
+            "vae": vae_src,
+            "control_video": [image_id, 0],
+            "strength": CONTROLNET["strength"] if strength is None else strength,
+            "start_percent": (
+                CONTROLNET["start_percent"] if start_percent is None else start_percent
+            ),
+            "end_percent": CONTROLNET["end_percent"] if end_percent is None else end_percent,
+        },
+        "_meta": {"title": "Apply Fun ControlNet (added by tpl2api)"},
+    }
+
+    # Move every other consumer of the old MODEL edge onto the patched output.
+    # Only ``model`` fields, so a MODEL_PATCH or a VAE link is never touched.
+    moved = 0
+    for nid, node in graph.items():
+        if nid == apply_id:
+            continue
+        for field, value in node.get("inputs", {}).items():
+            if field == "model" and value == model_src:
+                node["inputs"][field] = [apply_id, 0]
+                moved += 1
+
+    notes.append(
+        f"wired {apply_cls} (patch {patch or CONTROLNET['patch']}, "
+        f"strength {graph[apply_id]['inputs']['strength']}) into {moved} model input(s)"
+    )
+    return notes
+
+
 def apply_profile(graph: Dict[str, Any], conf: Dict[str, Any]) -> List[str]:
     """Point every loader at the weights this profile actually installs.
 
@@ -822,6 +956,26 @@ def build_mapping(graph: Dict[str, Any], object_info: Dict[str, Any]) -> Dict[st
                         }
                     )
 
+    # The control frames, when the ControlNet is wired. Same shape as the
+    # first/last frame entries, so comfy.py uploads it by the same path.
+    for nid in _find_by_class(graph, CONTROLNET["apply"]):
+        ref = graph[nid]["inputs"].get("control_video")
+        if not isinstance(ref, list):
+            continue
+        src = graph.get(ref[0])
+        if src and "image" in src["inputs"]:
+            images.append(
+                {
+                    "node": ref[0],
+                    "field": "image",
+                    "from": "control",
+                    # No control frames sent -> drop the loader. The patch is
+                    # still applied, which is harmless: with nothing on
+                    # control_video it has nothing to steer by.
+                    "prune_if_missing": True,
+                }
+            )
+
     outputs = [nid for nid, n in graph.items() if object_info.get(n["class_type"], {}).get("output_node")]
     conf: Dict[str, Any] = {"set": sets, "images": images}
     if outputs:
@@ -853,6 +1007,9 @@ def convert(
     draft: bool = False,
     steps: Optional[int] = None,
     lora: Optional[str] = None,
+    control: bool = False,
+    control_patch: Optional[str] = None,
+    control_strength: Optional[float] = None,
 ) -> Tuple[Path, Path]:
     conf = dict(PROFILES[profile])
     if draft:
@@ -879,6 +1036,16 @@ def convert(
         print(f"  {note}")
     if mode == "i2v" and add_last_frame_loader(graph, object_info):
         print("  added a LoadImage for last_frame (first-and-last-frame mode)")
+    if control:
+        # Before prune and renumber, so the new nodes get normal ids and are
+        # reachability-checked with everything else.
+        for note in add_controlnet(
+            graph,
+            object_info,
+            patch=control_patch,
+            strength=control_strength,
+        ):
+            print(f"  {note}")
     dropped = prune(graph, object_info)
     if dropped:
         print(f"  pruned {len(dropped)} editor-only node(s)")
@@ -910,6 +1077,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="step count to bake in; match it to the LoRA (4-step LoRA -> 4)")
     ap.add_argument("--lora", default=None, metavar="FILE",
                     help="turbo LoRA filename as it sits in ComfyUI/models/loras")
+    ap.add_argument("--control", action="store_true",
+                    help="wire the Fun ControlNet patch so pose/depth/edge frames "
+                         "can steer the motion")
+    ap.add_argument("--control-patch", default=None, metavar="FILE",
+                    help=f"model patch filename (default: {CONTROLNET['patch']})")
+    ap.add_argument("--control-strength", type=float, default=None, metavar="F",
+                    help=f"patch strength, 1.0 is strongest "
+                         f"(default: {CONTROLNET['strength']})")
     args = ap.parse_args(argv)
 
     print(f"ComfyUI: {config.COMFY_URL}")
@@ -920,20 +1095,35 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"ERROR {exc}", file=sys.stderr)
         return 2
 
+    # The final graph, plus the draft graph when the profile defines one. The
+    # draft pass was previously never built: --no-draft was parsed and ignored
+    # and convert(draft=True) was never called, so <mode>.draft.json never
+    # existed and the UI's Draft/Final selector had nothing behind it.
+    passes = [False]
+    if not args.no_draft and PROFILES[args.profile].get("draft_lora"):
+        passes.append(True)
+    elif not args.no_draft:
+        print(f"profile '{args.profile}' has no draft pass; building the final graph only")
+
     failed = False
     for mode in args.modes:
         print(f"\n[{mode}] {TEMPLATES[mode]}")
-        try:
-            wf_path, map_path = convert(
-                mode, object_info, refresh=args.refresh, profile=args.profile,
-                steps=args.steps, lora=args.lora,
-            )
-        except ConvertError as exc:
-            print(f"  ERROR {exc}", file=sys.stderr)
-            failed = True
-            continue
-        nodes = json.loads(wf_path.read_text(encoding="utf-8"))
-        print(f"  wrote {wf_path.name} ({len(nodes)} nodes) and {map_path.name}")
+        for draft in passes:
+            label = "draft" if draft else "final"
+            print(f"  -- {label} pass")
+            try:
+                wf_path, map_path = convert(
+                    mode, object_info, refresh=args.refresh, profile=args.profile,
+                    draft=draft, steps=args.steps, lora=args.lora,
+                    control=args.control, control_patch=args.control_patch,
+                    control_strength=args.control_strength,
+                )
+            except ConvertError as exc:
+                print(f"  ERROR {exc}", file=sys.stderr)
+                failed = True
+                continue
+            nodes = json.loads(wf_path.read_text(encoding="utf-8"))
+            print(f"  wrote {wf_path.name} ({len(nodes)} nodes) and {map_path.name}")
     return 1 if failed else 0
 
 

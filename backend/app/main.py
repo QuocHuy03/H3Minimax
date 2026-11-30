@@ -98,6 +98,10 @@ async def generate(
 
     image: Optional[UploadFile] = File(None),
     last_image: Optional[UploadFile] = File(None),
+    # Preprocessed control frames for the Fun ControlNet: a pose skeleton, a
+    # depth map or an edge map, not raw footage. Ignored unless the installed
+    # graph was built with --control.
+    control_image: Optional[UploadFile] = File(None),
 ):
     if mode not in {"t2v", "i2v"}:
         raise HTTPException(400, "mode must be 't2v' or 'i2v'")
@@ -139,6 +143,8 @@ async def generate(
         "image_path": carried_frame
         or (_save_upload(image) if (mode == "i2v" and image) else None),
         "last_image_path": _save_upload(last_image) if (mode == "i2v" and last_image) else None,
+        # Control frames are independent of mode: they steer motion in t2v too.
+        "control_path": _save_upload(control_image) if control_image else None,
         "draft": bool(draft),
         # Kept so the UI can show the chain and the user can see what the
         # transition actually added to their words.

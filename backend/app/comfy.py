@@ -228,6 +228,7 @@ def generate(
     height: Optional[int],
     image_path: Optional[str],
     last_image_path: Optional[str],
+    control_path: Optional[str] = None,
     output_path: Path,
     draft: bool = False,
     on_log: Callable[[str], None] = lambda _m: None,
@@ -262,7 +263,7 @@ def generate(
         workflow[nid]["inputs"][spec["field"]] = val
 
     # 2) image inputs (upload then set the node field to the uploaded name)
-    chosen = {"first": image_path, "last": last_image_path}
+    chosen = {"first": image_path, "last": last_image_path, "control": control_path}
     for spec in conf.get("images", []):
         src = chosen.get(spec.get("from", "first"))
         if not src:
@@ -307,6 +308,9 @@ _FILE_INPUTS = {
     "VAELoader": "vae_name",
     "LoraLoaderModelOnly": "lora_name",
     "CheckpointLoaderSimple": "ckpt_name",
+    # The Fun ControlNet patch, which lives in ComfyUI/models/model_patches and
+    # is missed by the loaders above because it is neither a UNET nor a LoRA.
+    "ModelPatchLoader": "name",
 }
 
 

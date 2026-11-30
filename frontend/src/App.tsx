@@ -73,6 +73,10 @@ export default function App() {
   const [seed, setSeed] = useState<string>("");
   const [firstFrame, setFirstFrame] = useState<File | null>(null);
   const [lastFrame, setLastFrame] = useState<File | null>(null);
+  // Preprocessed control frames and the join this clip leads into. Both are
+  // backend capabilities that stay unreachable without a control here.
+  const [controlFrame, setControlFrame] = useState<File | null>(null);
+  const [transitionOut, setTransitionOut] = useState<string>("");
 
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -156,6 +160,9 @@ export default function App() {
         height: h,
         image: mode === "i2v" ? firstFrame : null,
         last_image: mode === "i2v" ? lastFrame : null,
+        // Control frames steer motion in t2v as well, so they are not gated on mode.
+        control_image: controlFrame,
+        transition_out: transitionOut || null,
         draft: override?.draft !== undefined ? override.draft : draft,
       });
       setActiveId(job.id);
@@ -216,6 +223,47 @@ export default function App() {
                   <ImageField label="Last frame (optional)" file={lastFrame} onChange={setLastFrame} />
                 </div>
               )}
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <ImageField
+                    label="Control frames (optional)"
+                    file={controlFrame}
+                    onChange={setControlFrame}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    A pose skeleton, depth map or edge map &mdash; not raw footage.
+                    Steers the motion instead of describing it. Needs a graph built
+                    with <code>--control</code>.
+                  </p>
+                </div>
+
+                {cfg?.transitions && cfg.transitions.length > 0 && (
+                  <div className="space-y-2">
+                    <Label>Ends on</Label>
+                    <Select
+                      value={transitionOut || "none"}
+                      onValueChange={(v) => setTransitionOut(v === "none" ? "" : v)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Nothing in particular</SelectItem>
+                        {cfg.transitions.map((t) => (
+                          <SelectItem key={t.key} value={t.key}>
+                            {t.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      {cfg.transitions.find((t) => t.key === transitionOut)?.note ??
+                        "How this clip should end, so the next one can continue through it."}
+                    </p>
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">

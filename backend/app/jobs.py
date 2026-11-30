@@ -89,8 +89,19 @@ def _run(job: Job) -> None:
         if config.BACKEND == "comfy":
             if p.get("draft"):
                 _log(job, "Draft pass: turbo LoRA on the same weights.")
-            comfy.generate(mode=job.mode, draft=bool(p.get("draft")), **common)
+            if p.get("control_path"):
+                _log(job, "Control frames supplied: motion steered by the Fun ControlNet.")
+            comfy.generate(
+                mode=job.mode,
+                draft=bool(p.get("draft")),
+                # Only the comfy backend has a ControlNet to patch; the
+                # diffusers path has no equivalent, so it is not passed there.
+                control_path=p.get("control_path"),
+                **common,
+            )
         else:
+            if p.get("control_path"):
+                _log(job, "[warn] control frames ignored: the diffusers backend has no ControlNet.")
             model.generate(**common)
         # Look at what came out. A 17-frame brightness flicker or an all-black
         # clip both finish "successfully" and are only noticed by whoever
