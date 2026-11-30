@@ -54,7 +54,24 @@ REF_PIXELS = 864 * 480   # 414,720
 REF_FRAMES = 124
 
 FRAME_EXP = 1.3          # from 362 frames costing ~4x per step vs 124
-PIXEL_EXP = 1.0          # NOT measured; see the module docstring
+
+# Resolution scaling. This was 1.0 (linear in pixel count), flagged as unmeasured
+# and "probably optimistic". It was: the Veda sm_75 project published a dense
+# baseline for two resolutions on one card, same setup, only resolution changing
+#
+#     512x512 x124 frames   63.3 s/step
+#     768x768 x124 frames  251.6 s/step
+#
+# which is 2.25x the pixels for 3.975x the time, so ln(3.975)/ln(2.25) = 1.70.
+# Attention being superlinear in sequence length is exactly the expected shape.
+#
+# Treat 1.70 as an UPPER bound, not a measurement. That card has 11 GiB, so the
+# 768x768 run was very likely offloading while the 512x512 run was not, and
+# offload thrash inflates the exponent. The true value sits between 1.0 (pure
+# linear, the old optimistic floor) and 1.70. The default is the pessimistic end
+# on purpose: a plan that comes in early is better than a card bill that does
+# not. Override it with --pixel-exp to see the other bound.
+PIXEL_EXP = 1.70
 
 FPS = 24
 
@@ -221,6 +238,9 @@ def _table(rig: Rig, shape: Shape, clips: int, usd_per_second: float) -> List[st
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    # --pixel-exp rebinds this, and the help text below reads it.
+    global PIXEL_EXP
+
     ap = argparse.ArgumentParser(
         description="Cost of a self-hosted H3 clip against the per-second API.",
         epilog="Only the H200 fit is measured. --speed for any other card is "
@@ -234,6 +254,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--utilisation", type=float, default=0.6, help="0-1, rented time spent rendering")
     ap.add_argument("--setup-minutes", type=float, default=25.0)
     ap.add_argument("--reroll-rate", type=float, default=0.15)
+    ap.add_argument("--pixel-exp", type=float, default=None, metavar="E",
+                    help=f"resolution scaling exponent (default {PIXEL_EXP}, the "
+                         "pessimistic bound; 1.0 is the optimistic one)")
     ap.add_argument("--canvas", choices=sorted(CANVAS), default="native")
     ap.add_argument("--frames", type=int, default=362, help="17n+5; 362 = 15.08 s")
     ap.add_argument("--clips", type=int, default=50)
@@ -249,6 +272,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     shape = Shape(width=w, height=h, frames=args.frames)
     if args.speed is not None and args.card is not None:
         ap.error("pass --speed or --card, not both")
+    if args.pixel_exp is not None:
+        # Module-level so render_seconds picks it up; this is a CLI knob for
+        # exploring the bound, not something library callers set per call.
+        PIXEL_EXP = args.pixel_exp
     speed = args.speed if args.speed is not None else CARD_SPEED.get(args.card or "", 1.0)
     rig = Rig(
         hourly_usd=args.hourly,

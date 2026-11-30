@@ -484,6 +484,90 @@ Keep the step count and the LoRA in agreement — an 8-step LoRA sampled at 4
 steps looks half-finished, and 4-step weights at 8 steps just burns time. The
 setup script prints the `tpl2api` line that matches the profile it installed.
 
+## Making a 16 GiB Turing card beat a 12 GiB Ampere one
+
+A Quadro RTX 5000 (sm_75, 16 GiB) is the wrong shape for H3 on paper: no BF16
+tensor cores, no TF32, no `cp.async`, INT8 only at `m8n8k16`, 64 KiB of shared
+memory per block. The published 3060 12GB runs look better than it should
+manage. There is still a way to win, and it is not about the chip.
+
+### 1. Fit the whole stack on the card. This is the whole game.
+
+Community 3060 runs are fast *despite* 12 GiB because ComfyUI streams weights
+from host RAM every step. Remove the streaming and the card stops waiting. A
+GGUF stack makes that possible at 16 GiB and **impossible at 12 GiB**:
+
+| Component | File | GiB |
+|---|---|---|
+| DiT | `minimax_h3_fl2va_pruned-Q4_K.gguf` | 10.64 |
+| Encoder | `MiniMax-H3-TextEncoder-Qwen3VL-32B-11.5G_vis.gguf` | 11.78 |
+| Video VAE | `minimax_h3_video_vae_int8_convrot` | 2.62 |
+| Audio VAE | `minimax_h3_audio_vae_fp32` | 0.56 |
+| Turbo LoRA | 4-step | 1.82 |
+| **Peak stage** | DiT + VAE + LoRA | **15.08** |
+| **Download** | | **27.42** |
+
+15.08 GiB against a 16 GiB card: **resident, no offload**. The same stack on a
+3060's 12 GiB does not fit, so that card keeps streaming. That is a structural
+advantage, not a marginal one — and the download is 7 GiB *smaller* than
+`fast`.
+
+Swap the int8 VAE for fp16 and the peak goes to 17.31 GiB, which does not fit.
+Drop to `Q3_K` (8.16 GiB) for 12.60 GiB peak and real headroom for activations.
+
+Sizes above are from the Hugging Face API, not from a blog. The DiT quants are
+in `unsloth/MiniMax-H3-GGUF`; the encoder is `pottokao/…-TextEncoder-16GB-GGUF`
+(Apache-2.0, and the repo is named for this exact case).
+
+**Unverified part:** this needs GGUF loader nodes (`ComfyUI-GGUF`), and the
+sources disagree on whether the stock pack lists H3 or whether the `leejet`
+fork is required. Check `/object_info` on the machine before planning around
+it — `tpl2api` will refuse to write a graph naming a node class that is absent.
+
+### 2. Sparse attention built for sm_75
+
+`kanglehao/Veda-on-ComfyUI-sm75-2080ti` (MIT) is a Veda fork with a hand-written
+Turing kernel, because Triton will not emit int8 `mma` for sm_75. Its published
+dense-vs-sparse numbers on one 2080 Ti:
+
+| Resolution | dense | with Veda | speed-up |
+|---|---|---|---|
+| 512×512 ×124 | 63.3 s/step | 34.6 s/step | 1.83× |
+| 768×768 ×124 | 251.6 s/step | 60.5 s/step | **4.16×** |
+
+It adds a `VedaSparseAttention` node, MODEL in and MODEL out, which sits after
+the LoRA loaders and before the guider — the same slot as the ControlNet apply
+node. ComfyUI ≥ 0.37, `ninja` on PATH, kernel JIT-compiled on first use, and a
+275 MB predictor in `ComfyUI/models/veda/`.
+
+**Verify before trusting it:** the repo's own `docs/hardware.md` still says
+sm_75 has no kernel and the node errors, contradicting its README. Turn on
+`verbose` and confirm it reports the `cuda-int8-mma-sm75` backend rather than a
+fallback, and that `skipped` is not 0 — on a short clip it has nothing to skip
+and should be bypassed.
+
+### 3. SageAttention is a maybe, not a given
+
+Upstream SageAttention does not build for sm_75. Forks and a Triton path exist,
+and one report has SageAttention 2.2.0.post3 with `triton-windows<3.3` working
+on Windows Turing while 3.4.0 and 3.8.0 fail to compile. So
+`--comfy-arg --use-sage-attention` may simply do nothing here. Try it, read the
+log, and move on — the 3060 reports that look fastest had Sage, which is part of
+why they look fast.
+
+### 4. Stay at 864×480
+
+This matters more on Turing than anywhere else, and it is why the cost model's
+resolution exponent was raised to 1.70 (see `costs.py`). The Veda dense pair
+above is 2.25× the pixels for 3.975× the time. At the native 1344×768 canvas the
+real cost is roughly **1.9× what linear scaling predicts**:
+
+| Clip | 864×480-class | native 1344×768 |
+|---|---|---|
+| 10 s, `fast` 4 steps | ~8 min | **~25 min** |
+
+Every fast community number is at 864×480. That is not a coincidence.
+
 ## Settings that matter
 
 - **24 fps, frame count must be `17k + 5`.** 5 s = 124, 6 s = 158, 8 s = 192,
