@@ -65,12 +65,25 @@ FRAME_EXP = 1.3          # from 362 frames costing ~4x per step vs 124
 # which is 2.25x the pixels for 3.975x the time, so ln(3.975)/ln(2.25) = 1.70.
 # Attention being superlinear in sequence length is exactly the expected shape.
 #
-# Treat 1.70 as an UPPER bound, not a measurement. That card has 11 GiB, so the
-# 768x768 run was very likely offloading while the 512x512 run was not, and
-# offload thrash inflates the exponent. The true value sits between 1.0 (pure
-# linear, the old optimistic floor) and 1.70. The default is the pessimistic end
-# on purpose: a plan that comes in early is better than a card bill that does
-# not. Override it with --pixel-exp to see the other bound.
+# Treat 1.70 as an UPPER bound, not a measurement. Two reasons to discount it:
+# that card has 11 GiB, so the 768x768 run was very likely offloading while the
+# 512x512 run was not, and offload thrash inflates the exponent; and the figures
+# are prose in one small repo's README, not output anyone has reproduced. (The
+# repo's sm_75 kernel itself *is* verifiable -- its source carries the Turing
+# `mma.sync.aligned.m8n8k16...s8.s8.s32` instruction behind a
+# `__CUDA_ARCH__ >= 750` gate -- but a working kernel is not a checked
+# benchmark.)
+#
+# A rough independent cross-check from the RTX 3060 reports: 864x480 at 4 steps
+# with turbo took 296 s, and 1344x768 at 4 steps with turbo *plus* SageAttention
+# took 600 s. That is 2.489x the pixels for 2.03x the time, but the larger run
+# had an accelerator the smaller one did not; backing out a 1.5-2x Sage gain puts
+# the unaccelerated ratio at 3.0-4.05, so the exponent lands at 1.20-1.53.
+#
+# So two independent paths both exclude 1.0, and the plausible range is about
+# 1.2 to 1.7. The default sits at the pessimistic end on purpose: a plan that
+# comes in early beats a card bill that does not. Use --pixel-exp to see the
+# other end.
 PIXEL_EXP = 1.70
 
 FPS = 24

@@ -546,11 +546,28 @@ the LoRA loaders and before the guider — the same slot as the ControlNet apply
 node. ComfyUI ≥ 0.37, `ninja` on PATH, kernel JIT-compiled on first use, and a
 275 MB predictor in `ComfyUI/models/veda/`.
 
-**Verify before trusting it:** the repo's own `docs/hardware.md` still says
-sm_75 has no kernel and the node errors, contradicting its README. Turn on
-`verbose` and confirm it reports the `cuda-int8-mma-sm75` backend rather than a
-fallback, and that `skipped` is not 0 — on a short clip it has nothing to skip
-and should be bypassed.
+**What is verified and what is not.** The repo is socially thin — 5 stars, one
+squashed commit, no issues — so the table above was worth checking at source.
+The kernel is real: `kernels/sage_cuda/src/sparse_int8_mma.cu` is 39 KB and
+carries
+
+```
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
+  "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 "
+  "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+```
+
+which is exactly the Turing int8 path its README claims, plus a `__dp4a`
+fallback, a unit and GPU test suite, a CI workflow and `tools/bench_attention.py`.
+That also explains the contradiction: the import was one squashed commit of
+upstream, so `docs/hardware.md` is upstream's stale table saying sm_75 errors,
+while the README documents what the fork added.
+
+The **speed-up numbers are still unreproduced prose from one README.** A real
+kernel is not a checked benchmark. So turn on `verbose`, confirm it reports the
+`cuda-int8-mma-sm75` backend rather than a fallback, confirm `skipped` is not 0
+(on a short clip it has nothing to skip and should be bypassed), and time it
+yourself before believing 4.16×.
 
 ### 3. SageAttention is a maybe, not a given
 
