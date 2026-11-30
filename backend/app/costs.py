@@ -58,6 +58,25 @@ PIXEL_EXP = 1.0          # NOT measured; see the module docstring
 
 FPS = 24
 
+# Throughput relative to the H200 the one real fit came from, back-fitted from
+# community-reported runs. These are a step up from bandwidth arithmetic and a
+# step below a measurement: each is somebody's reported wall-clock divided
+# through this model's own scaling, so the unmeasured PIXEL_EXP is baked into
+# them. Use them to pick a card, not to quote a deadline -- and replace the
+# number with your own the moment you have rendered one clip.
+#
+# RTX 3060 12GB, five reports at 864x480 and 1344x768, 4 to 20 steps, implied
+# 0.038-0.093 with a mean of 0.062. The spread is the point: the same card is
+# 2.4x apart depending on turbo LoRA and attention backend, which is far more
+# than the gap between neighbouring cards.
+CARD_SPEED = {
+    "h200": 1.0,          # the fit itself
+    "rtx3060-12g": 0.062,  # mean of five community reports
+    "rtx5000-16g": 0.090,  # Turing: 1.24x the 3060's bandwidth, 1.75x its INT8,
+                           # but no BF16 tensor cores and SageAttention support
+                           # on sm_75 is unverified. Not independently reported.
+}
+
 # The native canvas and the draft canvas, both on H3's documented area ceiling.
 CANVAS = {
     "native": (1344, 768),   # 1,032,192 px -- the documented maximum
@@ -209,7 +228,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         "by what you observed.",
     )
     ap.add_argument("--hourly", type=float, default=2.25, help="GPU $/hour")
-    ap.add_argument("--speed", type=float, default=1.0, help="throughput vs the H200 fit")
+    ap.add_argument("--speed", type=float, default=None, help="throughput vs the H200 fit")
+    ap.add_argument("--card", choices=sorted(CARD_SPEED), default=None,
+                    help="use a back-fitted speed for a known card instead of --speed")
     ap.add_argument("--utilisation", type=float, default=0.6, help="0-1, rented time spent rendering")
     ap.add_argument("--setup-minutes", type=float, default=25.0)
     ap.add_argument("--reroll-rate", type=float, default=0.15)
@@ -226,9 +247,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     w, h = CANVAS[args.canvas]
     shape = Shape(width=w, height=h, frames=args.frames)
+    if args.speed is not None and args.card is not None:
+        ap.error("pass --speed or --card, not both")
+    speed = args.speed if args.speed is not None else CARD_SPEED.get(args.card or "", 1.0)
     rig = Rig(
         hourly_usd=args.hourly,
-        speed=args.speed,
+        speed=speed,
         utilisation=args.utilisation,
         setup_minutes=args.setup_minutes,
         reroll_rate=args.reroll_rate,
