@@ -233,6 +233,29 @@ def free_disk_gib(path: Path) -> float:
     return shutil.disk_usage(str(path)).free / 2**30
 
 
+def host_ram_gib() -> float:
+    """Total host RAM, or 0.0 when it cannot be read.
+
+    This is the ceiling on CPU offload: weights evicted from the card land here,
+    and below the total weight size they fall through to disk instead. Reads
+    /proc/meminfo on Linux and falls back to os.sysconf, so it returns 0.0 on
+    Windows rather than guessing.
+    """
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) / 2**20  # kB -> GiB
+    except OSError:
+        pass
+    try:
+        return (
+            os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+        )
+    except (ValueError, OSError, AttributeError):
+        return 0.0
+
+
 # --------------------------------------------------------------------------- #
 # Install
 # --------------------------------------------------------------------------- #
@@ -544,8 +567,12 @@ def vram_flags(vram_mb: int, peak_gib: float) -> "list[str]":
     vram_gib = vram_mb / 1024
     if vram_gib >= peak_gib + 16:
         return ["--highvram"]
-    if vram_gib >= peak_gib * 0.6:
+    if vram_gib >= peak_gib:
         return []  # ComfyUI's normal mode: load and evict as it goes
+    # Below the peak stage the card cannot hold it at all, which is exactly the
+    # case the docstring above describes. The threshold used to be 0.6 * peak,
+    # so a 16 GiB card asked to hold a 19.89 GiB stage was told to run in normal
+    # mode and OOM'd at the first sampler step instead of offloading.
     return ["--lowvram"]
 
 
@@ -739,6 +766,39 @@ def main() -> None:
     encoder_name = args.encoder or conf["encoder"]
     encoder_gib = sizes.get(TEXT_ENCODERS[encoder_name], 0)
     peak_gib = max(encoder_gib, weights_gib - encoder_gib)
+
+    # Say plainly when the card cannot hold the biggest stage. ComfyUI will
+    # still try, streaming blocks from host RAM, but the user deserves to know
+    # before a 34-64 GiB download rather than at the first sampler step.
+    if not cpu_only:
+        vram_gib = gpu["vram_mb"] / 1024
+        if vram_gib < peak_gib:
+            say(
+                f"WARNING: this card has {vram_gib:.1f} GiB but the biggest stage of "
+                f"'{args.profile}' is {peak_gib:.2f} GiB -- short by "
+                f"{peak_gib - vram_gib:.2f} GiB."
+            )
+            say(
+                "  ComfyUI will run with --lowvram and stream weights from host RAM. "
+                "Expect it to be slow, and expect OOM on the larger canvases."
+            )
+            smaller = [
+                p for p in PROFILES
+                if p != args.profile and PROFILES[p].get("steps", 99) <= conf.get("steps", 0)
+            ]
+            if smaller:
+                say(f"  A lighter profile may fit better: {', '.join(sorted(smaller))}.")
+            say(
+                "  If no profile fits, this machine is still the right place to run "
+                "the UI: set COMFY_URL at a rented ComfyUI and drive it over HTTP."
+            )
+        # Offloaded weights live in host RAM, so that is the second ceiling.
+        ram_gib = host_ram_gib()
+        if ram_gib and vram_gib < peak_gib and ram_gib < weights_gib:
+            say(
+                f"WARNING: host RAM is {ram_gib:.1f} GiB against {weights_gib:.2f} GiB of "
+                "weights, so offload will fall through to disk and crawl."
+            )
 
     flags = args.comfy_arg
     if not cpu_only:
